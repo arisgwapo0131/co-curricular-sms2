@@ -24,28 +24,28 @@ require_once $configFile;
 require_once __DIR__ . '/org_db_manager.php';
 require_once __DIR__ . '/setup.php';
 
-$host = getenv('MYSQLHOST') ?: (getenv('DB_HOST') ?: (defined('DB_HOST') ? DB_HOST : '127.0.0.1'));
-$port = (int)(getenv('MYSQLPORT') ?: (getenv('DB_PORT') ?: (defined('DB_PORT') ? DB_PORT : 3306)));
-$user = getenv('MYSQLUSER') ?: (getenv('DB_USER') ?: (getenv('DB_USERNAME') ?: (defined('DB_USER') ? DB_USER : 'root')));
-$pass = getenv('MYSQLPASSWORD');
-if ($pass === false || $pass === null) {
-    $pass = getenv('DB_PASS');
+$host = bcp_get_env('MYSQLHOST') ?: (bcp_get_env('DB_HOST') ?: (defined('DB_HOST') ? DB_HOST : '127.0.0.1'));
+$port = (int)(bcp_get_env('MYSQLPORT') ?: (bcp_get_env('DB_PORT') ?: (defined('DB_PORT') ? DB_PORT : 3306)));
+$user = bcp_get_env('MYSQLUSER') ?: (bcp_get_env('DB_USER') ?: (bcp_get_env('DB_USERNAME') ?: (defined('DB_USER') ? DB_USER : 'root')));
+$pass = bcp_get_env('MYSQLPASSWORD');
+if ($pass === false || $pass === null || $pass === '') {
+    $pass = bcp_get_env('DB_PASS');
 }
 if ($pass === false || $pass === null || $pass === '') {
-    $pass = getenv('DB_PASSWORD') ?: (defined('DB_PASS') ? DB_PASS : '');
+    $pass = bcp_get_env('DB_PASSWORD') ?: (defined('DB_PASS') ? DB_PASS : '');
 }
-$db = getenv('DB_NAME') ?: (getenv('MYSQLDATABASE') ?: (getenv('DB_DATABASE') ?: (defined('DB_NAME') ? DB_NAME : 'sms_db')));
+$db = bcp_get_env('DB_NAME') ?: (bcp_get_env('MYSQLDATABASE') ?: (bcp_get_env('DB_DATABASE') ?: (defined('DB_NAME') ? DB_NAME : 'sms_db')));
 
 $is_railway = (bool)(
-    getenv('RAILWAY_ENVIRONMENT') ||
-    getenv('RAILWAY_PROJECT_ID') ||
-    getenv('RAILWAY_SERVICE_NAME') ||
-    getenv('RAILWAY_PUBLIC_DOMAIN') ||
-    getenv('RAILWAY_STATIC_URL') ||
-    (getenv('MYSQLHOST') && strpos(getenv('MYSQLHOST'), 'railway') !== false)
+    bcp_get_env('RAILWAY_ENVIRONMENT') ||
+    bcp_get_env('RAILWAY_PROJECT_ID') ||
+    bcp_get_env('RAILWAY_SERVICE_NAME') ||
+    bcp_get_env('RAILWAY_PUBLIC_DOMAIN') ||
+    bcp_get_env('RAILWAY_STATIC_URL') ||
+    (bcp_get_env('MYSQLHOST') && strpos(bcp_get_env('MYSQLHOST'), 'railway') !== false)
 );
 
-$explicit_db = getenv('DB_NAME');
+$explicit_db = bcp_get_env('DB_NAME');
 if (!empty($explicit_db)) {
     $db = $explicit_db;
 } elseif (empty($db) || $db === 'test') {
@@ -60,14 +60,14 @@ echo "🔍 Connecting user: {$user}\n";
 $connected = false;
 $mysqli = null;
 
-if (!empty($conn) && $conn instanceof mysqli && !$conn->connect_error) {
+if (!empty($conn) && $conn instanceof mysqli && !$conn->connect_error && @$conn->ping()) {
     $mysqli = $conn;
     $connected = true;
     echo "✅ Reusing active database connection ({$host}:{$port}).\n";
 } else {
-    // Candidate host list (prioritize configured host, local dev, and Railway private DNS)
-    $candidate_hosts = [$host, '127.0.0.1', 'localhost'];
-    if ($is_railway || !in_array($host, ['mysql.railway.internal', 'mariadb.railway.internal'], true)) {
+    // Candidate host list (prioritize configured host, local dev, and container hosts)
+    $candidate_hosts = [$host, '127.0.0.1', 'localhost', 'db'];
+    if ($is_railway) {
         $candidate_hosts[] = 'mysql.railway.internal';
         $candidate_hosts[] = 'mariadb.railway.internal';
         $candidate_hosts[] = 'db.railway.internal';
@@ -81,8 +81,17 @@ if (!empty($conn) && $conn instanceof mysqli && !$conn->connect_error) {
 
     while ($retry_count < $max_retries) {
         foreach ($candidate_hosts as $cand_h) {
-            $mysqli = @new mysqli($cand_h, $user, $pass, '', $port);
-            if (!$mysqli->connect_error) {
+            $probe_profile = [
+                'host' => $cand_h,
+                'port' => $port,
+                'user' => $user,
+                'pass' => $pass,
+                'db'   => $db,
+                'ssl'  => (bcp_get_env('DB_SSL') === 'true' || bcp_get_env('MYSQL_SSL') === 'true')
+            ];
+            $cand_conn = function_exists('bcp_probe_db_profile') ? bcp_probe_db_profile($probe_profile, true, 2) : @new mysqli($cand_h, $user, $pass, '', $port);
+            if ($cand_conn && !$cand_conn->connect_error) {
+                $mysqli = $cand_conn;
                 $connected = true;
                 $host = $cand_h;
                 break 2;
@@ -102,14 +111,31 @@ if (!$connected || !$mysqli) {
 
 echo "✅ Connected to MySQL server successfully.\n";
 
-// 3. Ensure database exists
+// 3. Ensure database exists & select active database
 @$mysqli->query("CREATE DATABASE IF NOT EXISTS `{$db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
 if (!$mysqli->select_db($db)) {
-    // If selecting $db failed, try selecting whatever default database is available (e.g. railway)
-    $env_db = getenv('MYSQLDATABASE');
-    if (!empty($env_db) && $mysqli->select_db($env_db)) {
-        $db = $env_db;
-        echo "ℹ️ Using existing database: {$db}\n";
+    // If selecting $db failed (e.g. cloud restricted permissions), auto-discover available database
+    $dbs = [];
+    $q = @$mysqli->query("SHOW DATABASES");
+    if ($q) {
+        while ($r = $q->fetch_row()) $dbs[] = $r[0];
+    }
+    $user_dbs = array_diff($dbs, ['information_schema', 'mysql', 'performance_schema', 'sys']);
+    $chosen_db = null;
+    $env_db = bcp_get_env('MYSQLDATABASE') ?: bcp_get_env('DB_NAME');
+    if ($env_db && in_array($env_db, $dbs, true)) {
+        $chosen_db = $env_db;
+    } elseif (in_array('railway', $dbs, true)) {
+        $chosen_db = 'railway';
+    } elseif (in_array('sms_db', $dbs, true)) {
+        $chosen_db = 'sms_db';
+    } elseif (!empty($user_dbs)) {
+        $chosen_db = reset($user_dbs);
+    }
+
+    if ($chosen_db && @$mysqli->select_db($chosen_db)) {
+        $db = $chosen_db;
+        echo "ℹ️ Using existing cloud database: {$db}\n";
     }
 }
 $mysqli->set_charset('utf8mb4');

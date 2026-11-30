@@ -221,17 +221,20 @@ if ($action === 'apply_volunteer') {
     exit;
 }
 
-// ── 2. VERIFY VOLUNTEER ROLE & HOURS (Faculty Club Adviser & Admin Only) ───────
+// ── 2. VERIFY VOLUNTEER ROLE & HOURS (Faculty Club Adviser Only) ───────
 if ($action === 'verify_volunteer') {
-    if ($sess_role === 'ssc') {
+    if ($sess_role === 'ssc' || $sess_role === 'admin') {
         echo json_encode([
             'success' => false, 
-            'message' => 'Permission denied. SSC officers have institutional oversight and cannot verify or reject volunteer hours. Verification is conducted by respective faculty club advisers and administrators.'
+            'message' => 'Permission denied. SSC officers and Administrators maintain institutional oversight only. Volunteer hours approval is solely handled by the respective Organization Faculty Adviser.'
         ]);
         exit;
     }
-    if (!in_array($sess_role, ['club_adviser', 'admin'])) {
-        echo json_encode(['success' => false, 'message' => 'Permission denied. Only organization faculty advisers and administrators can verify volunteer hours.']);
+    if ($sess_role !== 'club_adviser') {
+        echo json_encode([
+            'success' => false, 
+            'message' => 'Permission denied. Only organization faculty advisers can approve or reject volunteer hours.'
+        ]);
         exit;
     }
 
@@ -397,10 +400,10 @@ if ($action === 'get_receipt') {
     exit;
 }
 
-// ── 4. CREATE VOLUNTEER OPPORTUNITY (Adviser, SSC, Admin) ─────────────
+// ── 4. CREATE VOLUNTEER OPPORTUNITY (Exclusively Club Adviser) ─────────
 if ($action === 'create_opportunity') {
-    if (!in_array($sess_role, ['club_adviser', 'ssc', 'admin'])) {
-        echo json_encode(['success' => false, 'message' => 'Permission denied.']);
+    if ($sess_role !== 'club_adviser') {
+        echo json_encode(['success' => false, 'message' => 'Permission denied. Only organization faculty advisers can create and post volunteer roles.']);
         exit;
     }
 
@@ -445,7 +448,7 @@ if ($action === 'create_opportunity') {
         if (function_exists('log_audit')) {
             log_audit($conn, $user_id, 'create_opportunity', 'volunteer_opportunities', $opp_id, "Created volunteer opportunity '$role_name' for event $event_id");
         }
-        echo json_encode(['success' => true, 'message' => 'Volunteer opportunity created successfully!']);
+        echo json_encode(['success' => true, 'message' => 'Volunteer role proposed successfully! Student officers and members can now view and apply.']);
     } else {
         echo json_encode(['success' => false, 'message' => 'Database error: ' . $conn->error]);
     }

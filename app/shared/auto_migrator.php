@@ -59,12 +59,23 @@ function auto_initialize_database(mysqli $conn): bool {
                 ('mfa_test_recipient', 'pangilinanarisguillersaret@gmail.com')
             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
 
-            // Ensure high-performance composite indexes exist
-            @$conn->query("ALTER TABLE events ADD INDEX IF NOT EXISTS idx_events_status_del_date (status, deleted_at, event_date)");
-            @$conn->query("ALTER TABLE events ADD INDEX IF NOT EXISTS idx_events_del_created (deleted_at, created_at)");
-            @$conn->query("ALTER TABLE club_memberships ADD INDEX IF NOT EXISTS idx_cm_user_status (user_id, status)");
-            @$conn->query("ALTER TABLE clubs ADD INDEX IF NOT EXISTS idx_clubs_del_status (deleted_at, status)");
-            @$conn->query("ALTER TABLE notifications ADD INDEX IF NOT EXISTS idx_notif_user_created (user_id, created_at)");
+            // Ensure high-performance composite indexes exist safely across MySQL 8.0 & MariaDB
+            if (!function_exists('bcp_safe_add_index')) {
+                function bcp_safe_add_index(mysqli $conn, string $table, string $index_name, string $columns_sql): void {
+                    try {
+                        $chk = @$conn->query("SHOW INDEX FROM `{$table}` WHERE Key_name = '{$index_name}'");
+                        if (!$chk || $chk->num_rows === 0) {
+                            @$conn->query("ALTER TABLE `{$table}` ADD INDEX `{$index_name}` ({$columns_sql})");
+                        }
+                    } catch (Throwable $e) {}
+                }
+            }
+
+            bcp_safe_add_index($conn, 'events', 'idx_events_status_del_date', 'status, deleted_at, event_date');
+            bcp_safe_add_index($conn, 'events', 'idx_events_del_created', 'deleted_at, created_at');
+            bcp_safe_add_index($conn, 'club_memberships', 'idx_cm_user_status', 'user_id, status');
+            bcp_safe_add_index($conn, 'clubs', 'idx_clubs_del_status', 'deleted_at, status');
+            bcp_safe_add_index($conn, 'notifications', 'idx_notif_user_created', 'user_id, created_at');
         }
 
         if (!function_exists('executeSQLScript')) {

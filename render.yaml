@@ -1,0 +1,61 @@
+# ============================================================
+# Render Blueprint Specification (render.yaml)
+# Bestlink College of the Philippines — Co-Curricular SMS
+# ============================================================
+
+services:
+  - type: web
+    name: bcp-co-curricular-sms
+    runtime: docker
+    dockerfilePath: Dockerfile
+    plan: starter
+    region: singapore
+    healthCheckPath: /healthz.php
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_NAME
+        value: "Bestlink College of the Philippines"
+      - key: PORT
+        value: "80"
+      - key: DB_HOST
+        fromDatabase:
+          name: bcp-sms-db
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: bcp-sms-db
+          property: port
+      - key: DB_USER
+        fromDatabase:
+          name: bcp-sms-db
+          property: user
+      - key: DB_PASS
+        fromDatabase:
+          name: bcp-sms-db
+          property: password
+      - key: DB_NAME
+        fromDatabase:
+          name: bcp-sms-db
+          property: database
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bcp-sms-db
+          property: connectionString
+      - key: MAIL_MAILER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM_ADDRESS
+        value: onboarding@resend.dev
+      - key: MAIL_FROM_NAME
+        value: "BCP Co-Curricular Management System"
+
+databases:
+  - name: bcp-sms-db
+    databaseName: sms_db
+    user: sms_user
+    plan: starter
+    region: singapore

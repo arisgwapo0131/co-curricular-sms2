@@ -63,7 +63,7 @@ $db_url = bcp_get_env('MYSQL_URL')
     ?: (bcp_get_env('CLEARDB_DATABASE_URL')
     ?: bcp_get_env('JAWSDB_URL')))))));
 
-// Detect Railway environment
+// Detect Cloud & Container environments (Railway, Render, Fly.io, Heroku, AWS, Docker)
 $is_railway = (bool)(
     bcp_get_env('RAILWAY_ENVIRONMENT') ||
     bcp_get_env('RAILWAY_ENVIRONMENT_ID') ||
@@ -77,6 +77,26 @@ $is_railway = (bool)(
     bcp_get_env('RAILWAY_GIT_COMMIT_SHA') ||
     (bcp_get_env('MYSQLHOST') && strpos(bcp_get_env('MYSQLHOST'), 'railway') !== false) ||
     ($db_url && strpos($db_url, 'railway') !== false)
+);
+
+$is_render = (bool)(
+    bcp_get_env('RENDER') ||
+    bcp_get_env('RENDER_SERVICE_ID') ||
+    bcp_get_env('RENDER_SERVICE_NAME') ||
+    bcp_get_env('RENDER_INSTANCE_ID')
+);
+
+$is_cloud_platform = (bool)(
+    $is_railway ||
+    $is_render ||
+    bcp_get_env('FLY_APP_NAME') ||
+    bcp_get_env('FLY_ALLOC_ID') ||
+    bcp_get_env('HEROKU_APP_NAME') ||
+    bcp_get_env('DYNO') ||
+    bcp_get_env('K_SERVICE') ||
+    bcp_get_env('KOYEB_APP_NAME') ||
+    bcp_get_env('DIGITALOCEAN_APP_ID') ||
+    file_exists('/.dockerenv')
 );
 
 // 3. Normalize all database environment variables & cloud provider aliases (Railway, MariaDB, Docker)
@@ -126,7 +146,8 @@ if ($db_url && strpos($db_url, '://') !== false) {
             $_SERVER['DB_PASS'] = $pass;
         }
         if (!empty($parsed_url['path'])) {
-            $d_dec = ltrim($parsed_url['path'], '/');
+            $raw_path = ltrim($parsed_url['path'], '/');
+            $d_dec = explode('?', $raw_path)[0];
             if (!empty($d_dec) && $d_dec !== 'test') {
                 $cloud_db = $d_dec;
                 putenv('DB_NAME=' . $d_dec);
@@ -134,18 +155,21 @@ if ($db_url && strpos($db_url, '://') !== false) {
                 $_SERVER['DB_NAME'] = $d_dec;
             }
         }
+        if (!empty($parsed_url['query']) && stripos($parsed_url['query'], 'ssl') !== false) {
+            putenv('DB_SSL=true');
+            $_ENV['DB_SSL'] = 'true';
+            $_SERVER['DB_SSL'] = 'true';
+        }
     }
 }
 
-// Detect if explicit Railway / Cloud DB environment variables are present
+// Detect if explicit Cloud DB, remote host, or container environment is active
 $has_cloud_env = (bool)(
-    $is_railway ||
+    $is_cloud_platform ||
     bcp_get_env('MYSQL_URL') ||
     bcp_get_env('MYSQL_PUBLIC_URL') ||
     bcp_get_env('DATABASE_URL') ||
     bcp_get_env('MYSQLHOST') ||
-    bcp_get_env('RAILWAY_ENVIRONMENT') ||
-    bcp_get_env('RAILWAY_PROJECT_ID') ||
     (bcp_get_env('DB_HOST') && !in_array(bcp_get_env('DB_HOST'), ['127.0.0.1', 'localhost'], true))
 );
 
@@ -313,9 +337,10 @@ if (!empty($GLOBALS['__bcp_active_conn']) && $GLOBALS['__bcp_active_conn'] insta
 if (!$conn && file_exists($cache_file)) {
     $cached = @json_decode(@file_get_contents($cache_file), true);
     if ($cached && !empty($cached['host'])) {
-        // Ignore local 127.0.0.1 cache if we are deployed on Railway / Cloud
         $cached_is_local = in_array($cached['host'], ['127.0.0.1', 'localhost'], true);
-        if (!($has_cloud_env && $cached_is_local)) {
+        // Avoid probing local cache in cloud containers, and avoid probing cloud cache on local machine
+        $cache_mismatch = ($has_cloud_env && $cached_is_local) || (!$has_cloud_env && !$cached_is_local);
+        if (!$cache_mismatch) {
             $c = bcp_probe_db_profile($cached, $is_setup_script, 1);
             if ($c) {
                 $conn = $c;
@@ -353,25 +378,41 @@ if (!$conn) {
                     'port' => $port,
                     'user' => $user,
                     'pass' => $pass,
-                    'db'   => $t_db
+                    'db'   => $t_db,
+                    'ssl'  => (bcp_get_env('DB_SSL') === 'true' || bcp_get_env('MYSQL_SSL') === 'true')
                 ];
             }
         }
 
-        // Railway private networking DNS hostnames
-        $railway_private_hosts = [
-            'mysql.railway.internal',
-            'mariadb.railway.internal',
-            'database.railway.internal',
-            'db.railway.internal'
-        ];
-        foreach ($railway_private_hosts as $rph) {
+        // Railway private networking DNS hostnames (tested only in Railway)
+        if ($is_railway) {
+            $railway_private_hosts = [
+                'mysql.railway.internal',
+                'mariadb.railway.internal',
+                'database.railway.internal',
+                'db.railway.internal'
+            ];
+            foreach ($railway_private_hosts as $rph) {
+                foreach ($db_targets as $t_db) {
+                    $connection_profiles[] = [
+                        'host' => $rph,
+                        'port' => $port ?: 3306,
+                        'user' => $user ?: 'root',
+                        'pass' => $pass ?: '',
+                        'db'   => $t_db
+                    ];
+                }
+            }
+        }
+
+        // Docker Compose private network hostname
+        if ($host === 'db' || file_exists('/.dockerenv')) {
             foreach ($db_targets as $t_db) {
                 $connection_profiles[] = [
-                    'host' => $rph,
-                    'port' => $port ?: 3306,
-                    'user' => $user ?: 'root',
-                    'pass' => $pass ?: '',
+                    'host' => 'db',
+                    'port' => 3306,
+                    'user' => $user ?: 'sms_user',
+                    'pass' => $pass ?: 'sms_secure_password',
                     'db'   => $t_db
                 ];
             }
@@ -388,7 +429,8 @@ if (!$conn) {
                         'port' => (int)($pu['port'] ?? 3306),
                         'user' => !empty($pu['user']) ? rawurldecode($pu['user']) : $user,
                         'pass' => isset($pu['pass']) ? rawurldecode($pu['pass']) : $pass,
-                        'db'   => $t_db
+                        'db'   => $t_db,
+                        'ssl'  => true
                     ];
                 }
             }
@@ -419,16 +461,17 @@ if (!$conn) {
         'port' => $port,
         'user' => $user,
         'pass' => $pass,
-        'db'   => $db
+        'db'   => $db,
+        'ssl'  => (bcp_get_env('DB_SSL') === 'true' || bcp_get_env('MYSQL_SSL') === 'true')
     ];
 
-    // 4. Docker Compose fallback (only for local Docker, NOT Railway/Cloud)
-    if (!$is_railway && !$has_cloud_env && !$is_local_env) {
+    // 4. Docker Compose fallback (for local Docker container)
+    if (file_exists('/.dockerenv') || $host === 'db') {
         $connection_profiles[] = [
             'host' => 'db',
             'port' => 3306,
-            'user' => 'sms_user',
-            'pass' => 'sms_secure_password',
+            'user' => $user ?: 'sms_user',
+            'pass' => $pass ?: 'sms_secure_password',
             'db'   => $db ?: 'sms_db'
         ];
     }

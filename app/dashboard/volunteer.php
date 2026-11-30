@@ -54,10 +54,10 @@ if ($sess_role === 'student') {
         LEFT JOIN users u_adv ON u_adv.id = c.adviser_user_id
         WHERE c.id IN (
             SELECT club_id FROM club_memberships 
-            WHERE user_id = ? AND (status = 'Active' OR adviser_review = 'Endorsed' OR adviser_review = 'Approved')
+            WHERE user_id = ? AND (status IN ('Active', 'Approved') OR adviser_review IN ('Endorsed', 'Approved') OR role IN ('President', 'Vice President', 'Secretary', 'Treasurer', 'Auditor', 'PRO', 'Public Relations Officer', 'Officer'))
             UNION
             SELECT club_id FROM club_applications 
-            WHERE user_id = ? AND (adviser_status = 'Endorsed' OR adviser_review = 'Endorsed' OR status = 'Approved')
+            WHERE user_id = ? AND (adviser_status IN ('Endorsed', 'Approved') OR adviser_review IN ('Endorsed', 'Approved') OR status = 'Approved')
         )
         ORDER BY c.name ASC
     ");
@@ -133,7 +133,7 @@ if ($sess_role === 'student') {
             JOIN events e ON e.id = vo.event_id
             JOIN clubs c ON c.id = vo.club_id
             WHERE vo.status = 'Open' 
-              AND e.status IN ('Approved', 'Upcoming', 'Pending SSC', 'Pending Admin')
+              AND (e.status IS NULL OR e.status NOT IN ('Cancelled', 'Rejected'))
               AND vo.club_id IN ($in_clause)
             ORDER BY e.event_date ASC, vo.id ASC
         ";
@@ -355,7 +355,7 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
 
     // Verified volunteers
     $vfd_stmt = $conn->prepare("
-        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code,
+        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code, c.program as club_program, c.category as club_category, c.adviser_name,
                u_adv.first_name as adv_first, u_adv.last_name as adv_last
         FROM volunteer_logs vl
         JOIN events e ON e.id = vl.event_id
@@ -369,18 +369,26 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
         $vfd_stmt->execute();
         $vfd_res = $vfd_stmt->get_result();
         while ($vr = $vfd_res->fetch_assoc()) {
+            $norm = normalizeProgram($vr['course'] ?? '');
+            $vr['program_code'] = $norm['code'] ?: 'OTHER';
+            $vr['program_disc'] = $norm['disc'] ?: 'General';
+            $adv_fullname = trim(($vr['adv_first'] ?? '') . ' ' . ($vr['adv_last'] ?? ''));
+            $vr['adviser_display_name'] = $adv_fullname ?: ($vr['adviser_name'] ?: ($adviser_club['adviser_name'] ?? 'Faculty Adviser'));
             $adviser_verified_list[] = $vr;
             $adviser_total_hours_approved += (float)$vr['hours'];
         }
         $vfd_stmt->close();
     }
 } elseif (in_array($sess_role, ['ssc', 'admin'])) {
-    // SSC / Admin Institutional Oversight
+    // SSC / Admin Institutional Oversight (Approved Volunteers by Program & Pending Tracking)
     $p_res = $conn->query("
-        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code, c.category as club_category, c.program as club_program, c.sub_category as club_sub_category
+        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code, c.category as club_category, c.program as club_program, c.sub_category as club_sub_category,
+               c.adviser_name,
+               u_adv_c.first_name as adv_first, u_adv_c.last_name as adv_last
         FROM volunteer_logs vl
         JOIN events e ON e.id = vl.event_id
         JOIN clubs c ON c.id = vl.club_id
+        LEFT JOIN users u_adv_c ON u_adv_c.id = c.adviser_user_id
         WHERE vl.status = 'Pending Verification'
         ORDER BY vl.created_at ASC
     ");
@@ -395,12 +403,14 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
             );
             $pr['program_match'] = $pr_elig['eligible'];
             $pr['program_match_note'] = $pr_elig['reason'];
+            $adv_fullname = trim(($pr['adv_first'] ?? '') . ' ' . ($pr['adv_last'] ?? ''));
+            $pr['adviser_display_name'] = $adv_fullname ?: ($pr['adviser_name'] ?: 'Faculty Adviser');
             $adviser_pending_queue[] = $pr;
         }
     }
 
     $vfd_res = $conn->query("
-        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code,
+        SELECT vl.*, e.venue, e.event_date, c.name as club_name, c.code as club_code, c.program as club_program, c.category as club_category, c.adviser_name,
                u_adv.first_name as adv_first, u_adv.last_name as adv_last
         FROM volunteer_logs vl
         JOIN events e ON e.id = vl.event_id
@@ -411,11 +421,34 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
     ");
     if ($vfd_res) {
         while ($vr = $vfd_res->fetch_assoc()) {
+            $norm = normalizeProgram($vr['course'] ?? '');
+            $vr['program_code'] = $norm['code'] ?: 'OTHER';
+            $vr['program_disc'] = $norm['disc'] ?: 'General';
+            $adv_fullname = trim(($vr['adv_first'] ?? '') . ' ' . ($vr['adv_last'] ?? ''));
+            $vr['adviser_display_name'] = $adv_fullname ?: ($vr['adviser_name'] ?: 'Faculty Adviser');
             $adviser_verified_list[] = $vr;
             $adviser_total_hours_approved += (float)$vr['hours'];
         }
     }
 }
+
+// ── 6. COMPUTE ACADEMIC PROGRAM BREAKDOWN FOR VERIFIED VOLUNTEERS ─────
+$programs_breakdown = [];
+foreach ($adviser_verified_list as $vr) {
+    $pCode = $vr['program_code'] ?? 'OTHER';
+    if (!isset($programs_breakdown[$pCode])) {
+        $programs_breakdown[$pCode] = [
+            'code'  => $pCode,
+            'name'  => $vr['course'] ?: $pCode,
+            'disc'  => $vr['program_disc'] ?? 'General',
+            'count' => 0,
+            'hours' => 0.0
+        ];
+    }
+    $programs_breakdown[$pCode]['count']++;
+    $programs_breakdown[$pCode]['hours'] += (float)$vr['hours'];
+}
+ksort($programs_breakdown);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -591,6 +624,54 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
       color: #fff;
       border-color: transparent;
     }
+
+    /* ── Program Filter Pills & Badges (SSC & Admin Oversight) ── */
+    .prog-filter-pill {
+      background: #f8fafc;
+      border: 1.5px solid #cbd5e1;
+      color: #475569;
+      border-radius: 20px;
+      padding: 6px 14px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .prog-filter-pill:hover {
+      border-color: #2563eb;
+      color: #2563eb;
+      background: #eff6ff;
+    }
+    .prog-filter-pill.active {
+      background: #1e3a8a;
+      color: #ffffff;
+      border-color: #1e3a8a;
+      box-shadow: 0 2px 4px rgba(30, 58, 138, 0.25);
+    }
+    .badge-program {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+    }
+    .badge-prog-BSIT { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+    .badge-prog-BSCS { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
+    .badge-prog-BSIS { background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; }
+    .badge-prog-BSHM { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+    .badge-prog-BSTM { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .badge-prog-BSAIS { background: #fdf4ff; color: #86198f; border: 1px solid #f5d0fe; }
+    .badge-prog-BSBA { background: #fff7ed; color: #c2410c; border: 1px solid #ffedd5; }
+    .badge-prog-BSOA { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+    .badge-prog-BSE { background: #faf5ff; color: #6b21a8; border: 1px solid #e9d5ff; }
+    .badge-prog-default { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
 
     /* ── Directory Search Box ── */
     .org-search-box {
@@ -905,43 +986,90 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
     .vol-badge-pending  { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
     .vol-badge-rejected { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
 
-    /* ── Tabbed Navigation ── */
+    /* ── Card-Style Navigation Tabs (Single Line Fitted) ── */
+    .vol-nav-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .vol-nav-toolbar::-webkit-scrollbar {
+      display: none;
+    }
     .vol-nav-tabs {
       display: flex;
-      gap: 10px;
-      border-bottom: 2px solid #e2e8f0;
-      margin-bottom: 22px;
-      padding-bottom: 2px;
-      overflow-x: auto;
-      white-space: nowrap;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: thin;
-      max-width: 100%;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: nowrap;
+      margin-bottom: 0;
+      padding-bottom: 0;
+      border-bottom: none;
+      flex-shrink: 0;
     }
     .vol-nav-tab {
-      padding: 10px 18px;
-      font-size: 0.88rem;
+      background: #ffffff;
+      border: 1.5px solid #e2e8f0;
+      border-radius: 9px;
+      padding: 7px 13px;
+      font-size: 0.81rem;
       font-weight: 700;
-      color: #64748b;
+      color: #334155;
       cursor: pointer;
-      border-bottom: 3px solid transparent;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      transition: all 0.2s;
-      background: none;
-      border-top: none;
-      border-left: none;
-      border-right: none;
+      transition: all 0.18s ease;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
       white-space: nowrap;
+      text-decoration: none;
+      outline: none;
       flex-shrink: 0;
     }
-    .vol-nav-tab.active {
-      color: #1e3a8a;
-      border-bottom-color: #2563eb;
-    }
-    .vol-nav-tab:hover:not(.active) {
+    .vol-nav-tab:hover {
+      background: #f8fafc;
+      border-color: #cbd5e1;
       color: #0f172a;
+      transform: translateY(-1px);
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.05);
+    }
+    .vol-nav-tab.active {
+      background: #1e3a8a;
+      border-color: #1e3a8a;
+      color: #ffffff;
+      box-shadow: 0 3px 8px rgba(30, 58, 138, 0.20);
+      transform: translateY(-1px);
+    }
+    .vol-nav-tab .tab-icon {
+      font-size: 0.90rem;
+      transition: color 0.18s ease;
+    }
+    .vol-nav-tab.active .tab-icon {
+      color: #93c5fd !important;
+    }
+    .vol-nav-tab .tab-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 19px;
+      padding: 0 5px;
+      border-radius: 9999px;
+      font-size: 0.70rem;
+      font-weight: 800;
+      background: #f1f5f9;
+      color: #475569;
+      transition: all 0.18s ease;
+      line-height: 1;
+    }
+    .vol-nav-tab.active .tab-badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
     }
 
     /* ── Modals ── */
@@ -1143,25 +1271,50 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
       </div>
 
       <!-- Navigation Tabs & Action Toolbar (Only for Faculty Advisers and Admin Queue) -->
+      <!-- Navigation Card Tabs & Action Toolbar (Single Line Fitted) -->
       <?php if ($sess_role !== 'student'): ?>
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; border-bottom:2px solid #e2e8f0; margin-bottom:22px;">
-        <div class="vol-nav-tabs" style="width:auto !important; flex:1 1 auto; min-width:0; border-bottom:none !important; margin-bottom:0 !important; padding-bottom:0 !important;">
-          <button class="vol-nav-tab active" id="tabBtnPending" onclick="switchVolTab('pending')">
-            <i class="fa-solid fa-clock-rotate-left"></i> Pending Verifications Queue (<?= count($adviser_pending_queue) ?>)
-          </button>
-          <button class="vol-nav-tab" id="tabBtnOpportunities" onclick="switchVolTab('opportunities')">
-            <i class="fa-solid fa-grip"></i> Event Role Postings (<?= count($opportunities) ?>)
-          </button>
-          <button class="vol-nav-tab" id="tabBtnVerifiedRoster" onclick="switchVolTab('verifiedRoster')">
-            <i class="fa-solid fa-clipboard-check"></i> Verified Volunteers Roster (<?= count($adviser_verified_list) ?>)
-          </button>
+      <div class="vol-nav-toolbar">
+        <div class="vol-nav-tabs">
+          <?php if (in_array($sess_role, ['ssc', 'admin'])): ?>
+            <button type="button" class="vol-nav-tab active" id="tabBtnVerifiedRoster" onclick="switchVolTab('verifiedRoster')" title="Approved Volunteers by Program">
+              <i class="fa-solid fa-graduation-cap tab-icon" style="color:#2563eb;"></i>
+              <span>Approved Volunteers</span>
+              <span class="tab-badge"><?= count($adviser_verified_list) ?></span>
+            </button>
+            <button type="button" class="vol-nav-tab" id="tabBtnPending" onclick="switchVolTab('pending')" title="Pending Adviser Approvals">
+              <i class="fa-solid fa-clock-rotate-left tab-icon" style="color:#d97706;"></i>
+              <span>Pending Approvals</span>
+              <span class="tab-badge"><?= count($adviser_pending_queue) ?></span>
+            </button>
+            <button type="button" class="vol-nav-tab" id="tabBtnOpportunities" onclick="switchVolTab('opportunities')" title="Event Role Postings">
+              <i class="fa-solid fa-grip tab-icon" style="color:#7c3aed;"></i>
+              <span>Role Postings</span>
+              <span class="tab-badge"><?= count($opportunities) ?></span>
+            </button>
+          <?php else: ?>
+            <button type="button" class="vol-nav-tab active" id="tabBtnPending" onclick="switchVolTab('pending')" title="Pending Verifications Queue">
+              <i class="fa-solid fa-clock-rotate-left tab-icon" style="color:#d97706;"></i>
+              <span>Pending Verifications</span>
+              <span class="tab-badge"><?= count($adviser_pending_queue) ?></span>
+            </button>
+            <button type="button" class="vol-nav-tab" id="tabBtnOpportunities" onclick="switchVolTab('opportunities')" title="Event Role Postings">
+              <i class="fa-solid fa-grip tab-icon" style="color:#7c3aed;"></i>
+              <span>Role Postings</span>
+              <span class="tab-badge"><?= count($opportunities) ?></span>
+            </button>
+            <button type="button" class="vol-nav-tab" id="tabBtnVerifiedRoster" onclick="switchVolTab('verifiedRoster')" title="Verified Volunteers Roster">
+              <i class="fa-solid fa-clipboard-check tab-icon" style="color:#16a34a;"></i>
+              <span>Verified Roster</span>
+              <span class="tab-badge"><?= count($adviser_verified_list) ?></span>
+            </button>
+          <?php endif; ?>
         </div>
 
         <?php if (in_array($sess_role, ['club_adviser', 'ssc', 'admin'])): ?>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex-shrink:0; padding-bottom:6px;">
+        <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
           <!-- Export Report Dropdown Group -->
           <div class="btn-export-group">
-            <button type="button" class="btn-export-main" style="height:36px; padding:0 14px; font-size:0.8rem; border-radius:8px;" onclick="toggleExportMenu('volunteerExportMenu')" title="Download volunteer records in PDF, Excel, or CSV">
+            <button type="button" class="btn-export-main" style="height:35px; padding:0 13px; font-size:0.80rem; border-radius:9px;" onclick="toggleExportMenu('volunteerExportMenu')" title="Download volunteer records in PDF, Excel, or CSV">
               <i class="fa-solid fa-cloud-arrow-down"></i>
               <span>Export Volunteers</span>
               <i class="fa-solid fa-chevron-down" style="font-size:0.65rem; margin-left:3px;"></i>
@@ -1202,9 +1355,11 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
             </div>
           </div>
 
-          <button class="vol-btn vol-btn-primary" style="height:36px; padding:0 14px; font-size:0.8rem; border-radius:8px;" onclick="openCreateOpportunityModal()">
-            <i class="fa-solid fa-plus-circle"></i> Post Volunteer Role
+          <?php if ($sess_role === 'club_adviser'): ?>
+          <button type="button" class="vol-btn vol-btn-primary" style="height:35px; padding:0 14px; font-size:0.80rem; border-radius:9px; font-weight:700; display:inline-flex; align-items:center; gap:7px; white-space:nowrap;" onclick="openCreateOpportunityModal()">
+            <i class="fa-solid fa-plus-circle"></i> Propose Volunteer Role
           </button>
+          <?php endif; ?>
         </div>
         <?php endif; ?>
       </div>
@@ -1214,14 +1369,36 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
            TAB 1: EVENT VOLUNTEER OPPORTUNITIES (PER CARD)
       ══════════════════════════════════════════════════════════ -->
       <div id="tabContentOpportunities" style="display:<?= $sess_role === 'student' ? 'block' : 'none' ?>;">
-        
+        <?php if ($sess_role === 'club_adviser'): ?>
+          <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; padding:16px 20px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
+            <div>
+              <h3 style="margin:0; font-size:1.05rem; font-weight:800; color:#0f172a; display:flex; align-items:center; gap:8px;">
+                <i class="fa-solid fa-hand-holding-heart" style="color:#2563eb;"></i> Organization Volunteer Opportunities
+              </h3>
+              <p style="margin:2px 0 0 0; font-size:0.78rem; color:#64748b;">
+                Propose and publish event volunteer roles for your organization (<?= htmlspecialchars($adviser_club['code'] ?? 'CSSEC') ?>). Recognized student officers and student members will instantly see and apply for these roles.
+              </p>
+            </div>
+            <button type="button" class="vol-btn vol-btn-primary" style="height:36px; padding:0 15px; font-size:0.82rem; border-radius:9px; font-weight:700; display:inline-flex; align-items:center; gap:8px;" onclick="openCreateOpportunityModal()">
+              <i class="fa-solid fa-plus-circle"></i> Propose Volunteer Role
+            </button>
+          </div>
+        <?php endif; ?>
+
         <?php if (empty($opportunities)): ?>
           <div style="background:#ffffff; border:1.5px dashed #cbd5e1; border-radius:16px; padding:48px 20px; text-align:center; color:#64748b;">
             <i class="fa-solid fa-calendar-xmark" style="font-size:2.8rem; color:#cbd5e1; margin-bottom:14px; display:block;"></i>
             <h3 style="margin:0 0 6px 0; color:#0f172a;">No Active Volunteer Roles Posted</h3>
             <p style="margin:0; font-size:0.88rem;">
-              <?= !empty($student_member_clubs) ? 'The adviser of your organization (' . htmlspecialchars(implode(', ', array_column($student_member_clubs, 'name'))) . ') has not posted any active volunteer opportunities yet.' : 'Approved event volunteer roles will appear here once published by your organization adviser.' ?>
+              <?= $sess_role === 'club_adviser' ? 'You have not proposed any volunteer roles for upcoming events yet. Click "Propose Volunteer Role" to create one.' : (!empty($student_member_clubs) ? 'The adviser of your organization (' . htmlspecialchars(implode(', ', array_column($student_member_clubs, 'name'))) . ') has not posted any active volunteer opportunities yet.' : 'Approved event volunteer roles will appear here once published by your organization adviser.') ?>
             </p>
+            <?php if ($sess_role === 'club_adviser'): ?>
+              <div style="margin-top:16px;">
+                <button type="button" class="vol-btn vol-btn-primary" style="padding:10px 20px; font-size:0.88rem; border-radius:10px; font-weight:700; display:inline-flex; align-items:center; gap:8px;" onclick="openCreateOpportunityModal()">
+                  <i class="fa-solid fa-plus-circle"></i> Propose Volunteer Role
+                </button>
+              </div>
+            <?php endif; ?>
           </div>
         <?php else: ?>
           <div class="org-cards-grid" id="volCardsGrid">
@@ -1241,23 +1418,23 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
            TAB 3: ADVISER PENDING VERIFICATION QUEUE
       ══════════════════════════════════════════════════════════ -->
       <?php if ($sess_role !== 'student'): ?>
-      <div id="tabContentPending" style="display:block;">
+      <div id="tabContentPending" style="display:<?= in_array($sess_role, ['ssc', 'admin']) ? 'none' : 'block' ?>;">
         <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:16px; padding:24px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; flex-wrap:wrap; gap:12px;">
             <div>
               <h3 style="margin:0; font-size:1.15rem; font-weight:800; color:#0f172a;">
                 <i class="fa-solid fa-user-clock" style="color:#d97706;"></i> 
-                <?= ($sess_role === 'ssc') ? 'Campus-Wide Student Volunteer Applications' : 'Student Volunteer Applications Awaiting Adviser Verification' ?>
+                <?= in_array($sess_role, ['ssc', 'admin']) ? 'Campus-Wide Student Volunteer Applications (Adviser Action Queue)' : 'Student Volunteer Applications Awaiting Adviser Verification' ?>
               </h3>
               <p style="margin:3px 0 0 0; font-size:0.8rem; color:#64748b;">
-                <?= ($sess_role === 'ssc') 
-                    ? 'Council Oversight: Monitoring student volunteer applications across all campus organizations and programs. Official verification and accreditation are conducted by designated faculty club advisers.' 
+                <?= in_array($sess_role, ['ssc', 'admin']) 
+                    ? 'Institutional Oversight: Monitoring student volunteer applications across campus organizations. Official verification and accreditation are conducted exclusively by designated faculty organization advisers.' 
                     : 'Verify student eligibility based on enrolled course and program before approving credited co-curricular hours.' ?>
               </p>
             </div>
             <div>
               <span class="vol-badge vol-badge-pending" style="font-size:0.85rem; padding:6px 14px;">
-                <?= count($adviser_pending_queue) ?> Pending Action
+                <?= count($adviser_pending_queue) ?> Awaiting Adviser Action
               </span>
             </div>
           </div>
@@ -1278,7 +1455,7 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
                     <th style="padding:12px 14px; text-align:left;">Event &bull; Role</th>
                     <th style="padding:12px 14px; text-align:center;">Hours</th>
                     <th style="padding:12px 14px; text-align:center;">Date Submitted</th>
-                    <th style="padding:12px 14px; text-align:right;"><?= ($sess_role === 'ssc') ? 'Adviser Status' : 'Adviser Action' ?></th>
+                    <th style="padding:12px 14px; text-align:right;"><?= ($sess_role === 'club_adviser') ? 'Adviser Action' : 'Approval Status &amp; Assigned Adviser' ?></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1316,11 +1493,7 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
                         <?= date('M d, Y', strtotime($q['created_at'])) ?>
                       </td>
                       <td style="padding:14px; text-align:right;">
-                        <?php if ($sess_role === 'ssc'): ?>
-                          <div style="display:inline-flex; align-items:center; gap:6px; background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:6px 12px; border-radius:8px; font-size:0.78rem; font-weight:700;">
-                            <i class="fa-solid fa-clock-rotate-left"></i> Awaiting Adviser
-                          </div>
-                        <?php else: ?>
+                        <?php if ($sess_role === 'club_adviser'): ?>
                           <div style="display:flex; justify-content:flex-end; gap:8px;">
                             <button type="button" class="vol-btn vol-btn-primary" style="padding:7px 14px; font-size:0.8rem;" 
                                     onclick="openVerifyModal(<?= (int)$q['id'] ?>, '<?= htmlspecialchars(addslashes($q['student_name'])) ?>', '<?= htmlspecialchars(addslashes($q['volunteer_role'])) ?>', '<?= htmlspecialchars(addslashes($q['event_title'])) ?>', <?= (float)$q['hours'] ?>)">
@@ -1330,6 +1503,16 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
                                     onclick="rejectVolunteerApplication(<?= (int)$q['id'] ?>, '<?= htmlspecialchars(addslashes($q['student_name'])) ?>')">
                               <i class="fa-solid fa-xmark"></i> Reject
                             </button>
+                          </div>
+                        <?php else: ?>
+                          <!-- SSC & Admin: Purely read-only monitoring; approval is exclusively handled by Faculty Adviser -->
+                          <div style="display:inline-flex; flex-direction:column; align-items:flex-end; gap:3px;">
+                            <span style="display:inline-flex; align-items:center; gap:5px; background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:5px 10px; border-radius:8px; font-size:0.75rem; font-weight:700;">
+                              <i class="fa-solid fa-clock-rotate-left"></i> Awaiting Adviser Approval
+                            </span>
+                            <span style="font-size:0.72rem; color:#64748b;">
+                              Adviser: <strong style="color:#1e293b;"><?= htmlspecialchars($q['adviser_display_name'] ?? 'Faculty Adviser') ?></strong>
+                            </span>
                           </div>
                         <?php endif; ?>
                       </td>
@@ -1342,73 +1525,138 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
         </div>
       </div>
 
-      <!-- TAB 4: ADVISER VERIFIED VOLUNTEERS ROSTER -->
-      <div id="tabContentVerifiedRoster" style="display:none;">
+      <!-- ══════════════════════════════════════════════════════════
+           TAB 4: ADVISER VERIFIED VOLUNTEERS ROSTER (PER PROGRAM)
+      ══════════════════════════════════════════════════════════ -->
+      <div id="tabContentVerifiedRoster" style="display:<?= in_array($sess_role, ['ssc', 'admin']) ? 'block' : 'none' ?>;">
         <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:16px; padding:24px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; flex-wrap:wrap; gap:12px;">
+          <!-- Tab Header -->
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
             <div>
-              <h3 style="margin:0; font-size:1.15rem; font-weight:800; color:#0f172a;">
-                <i class="fa-solid fa-clipboard-check" style="color:#16a34a;"></i> Official Verified Volunteers Roster
+              <h3 style="margin:0; font-size:1.15rem; font-weight:800; color:#0f172a; display:flex; align-items:center; gap:8px;">
+                <i class="fa-solid <?= in_array($sess_role, ['ssc', 'admin']) ? 'fa-graduation-cap' : 'fa-clipboard-check' ?>" style="color:<?= in_array($sess_role, ['ssc', 'admin']) ? '#2563eb' : '#16a34a' ?>;"></i>
+                <?= in_array($sess_role, ['ssc', 'admin']) ? 'Approved Volunteers by Academic Program' : 'Official Verified Volunteers Roster' ?>
               </h3>
               <p style="margin:3px 0 0 0; font-size:0.8rem; color:#64748b;">
-                <?= ($sess_role === 'ssc') 
-                    ? 'Council Oversight: Campus-wide registry of verified co-curricular volunteer hours accredited by respective faculty advisers.' 
+                <?= in_array($sess_role, ['ssc', 'admin'])
+                    ? 'Registry of adviser-approved student volunteers, grouped and filtered by enrolled academic program.'
                     : 'Permanent co-curricular volunteer hours record accredited by faculty advisers.' ?>
               </p>
             </div>
             <div>
-              <span class="vol-badge vol-badge-verified" style="font-size:0.85rem; padding:6px 14px;">
-                <i class="fa-solid fa-circle-check"></i> <?= count($adviser_verified_list) ?> Verified Records
+              <span class="vol-badge vol-badge-verified" style="font-size:0.82rem; padding:6px 14px; font-weight:700;">
+                <i class="fa-solid fa-circle-check"></i> <?= count($adviser_verified_list) ?> Approved Volunteers &bull; <?= number_format($adviser_total_hours_approved, 1) ?>h Credited
               </span>
             </div>
           </div>
+
+          <?php if (in_array($sess_role, ['ssc', 'admin']) && !empty($programs_breakdown)): ?>
+            <!-- Clean Unified Filter Toolbar (Pills + Search) -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px; padding-bottom:14px; border-bottom:1px solid #f1f5f9;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="prog-filter-pill active" id="progPill_all" onclick="filterProg('all', this)">
+                  <i class="fa-solid fa-layer-group"></i> All Programs (<?= count($adviser_verified_list) ?>)
+                </button>
+                <?php foreach ($programs_breakdown as $p): ?>
+                  <button type="button" class="prog-filter-pill" id="progPill_<?= htmlspecialchars($p['code']) ?>" onclick="filterProg('<?= htmlspecialchars($p['code']) ?>', this)">
+                    <span class="badge-program badge-prog-<?= htmlspecialchars($p['code']) ?>" style="padding:1px 5px; font-size:0.68rem;"><?= htmlspecialchars($p['code']) ?></span>
+                    <?= (int)$p['count'] ?>
+                  </button>
+                <?php endforeach; ?>
+              </div>
+
+              <div class="org-search-box" style="max-width:300px; min-width:220px;">
+                <i class="fa-solid fa-magnifying-glass org-search-icon"></i>
+                <input type="text" id="verifiedSearchInput" placeholder="Search volunteer, program, role..." oninput="handleVerifiedSearch(this.value)"/>
+                <button type="button" class="org-search-clear" id="clearVerifiedSearchBtn" onclick="clearVerifiedSearch()"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+            </div>
+          <?php endif; ?>
 
           <?php if (empty($adviser_verified_list)): ?>
             <div style="text-align:center; padding:45px 20px; color:#64748b; border:1.5px dashed #cbd5e1; border-radius:12px;">
               <i class="fa-solid fa-folder-open" style="font-size:2.5rem; color:#cbd5e1; margin-bottom:10px; display:block;"></i>
               <h4 style="margin:0 0 4px 0; color:#0f172a;">No Verified Records Found</h4>
-              <p style="margin:0; font-size:0.85rem;">Once pending applications are verified, they will be archived here.</p>
+              <p style="margin:0; font-size:0.85rem;">Once volunteer applications are verified by their organization faculty advisers, they will appear here.</p>
             </div>
           <?php else: ?>
             <div class="table-wrap" style="overflow-x:auto;">
-              <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
+              <table style="width:100%; border-collapse:collapse; font-size:0.85rem;" id="verifiedVolunteersTable">
                 <thead>
-                  <tr style="background:#f8fafc; color:#475569; font-weight:800; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #e2e8f0;">
-                    <th style="padding:12px 14px; text-align:left;">Student Name &bull; ID</th>
-                    <th style="padding:12px 14px; text-align:left;">Course / Program</th>
-                    <th style="padding:12px 14px; text-align:left;">Event &bull; Role</th>
-                    <th style="padding:12px 14px; text-align:center;">Hours Credited</th>
-                    <th style="padding:12px 14px; text-align:center;">Verified At</th>
-                    <th style="padding:12px 14px; text-align:right;">Actions</th>
+                  <tr style="background:#f8fafc; color:#475569; font-weight:800; font-size:0.74rem; text-transform:uppercase; letter-spacing:0.5px; border-bottom:2px solid #e2e8f0;">
+                    <th style="padding:12px 14px; text-align:left; width:18%;">Student Volunteer</th>
+                    <th style="padding:12px 14px; text-align:left; width:22%;">Academic Program</th>
+                    <th style="padding:12px 14px; text-align:left; width:16%;">Host Organization</th>
+                    <th style="padding:12px 14px; text-align:left; width:18%;">Event &bull; Role</th>
+                    <th style="padding:12px 14px; text-align:center; width:6%;">Hours</th>
+                    <th style="padding:12px 14px; text-align:left; width:12%;">Approved By</th>
+                    <th style="padding:12px 14px; text-align:center; width:8%;">Status</th>
+                    <th style="padding:12px 14px; text-align:right; width:8%;">Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody id="verifiedVolunteersTbody">
                   <?php foreach ($adviser_verified_list as $v): ?>
-                    <tr style="border-bottom:1px solid #f1f5f9;">
-                      <td style="padding:14px;">
-                        <div style="font-weight:800; color:#0f172a;"><?= htmlspecialchars($v['student_name']) ?></div>
-                        <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">ID: <?= htmlspecialchars($v['student_number'] ?: 'N/A') ?></div>
+                    <?php
+                      $pCode = $v['program_code'] ?? 'OTHER';
+                      $searchBlob = htmlspecialchars(strtolower(
+                          ($v['student_name'] ?? '') . ' ' .
+                          ($v['student_number'] ?? '') . ' ' .
+                          ($v['course'] ?? '') . ' ' .
+                          $pCode . ' ' .
+                          ($v['club_name'] ?? '') . ' ' .
+                          ($v['club_code'] ?? '') . ' ' .
+                          ($v['event_title'] ?? '') . ' ' .
+                          ($v['volunteer_role'] ?? '') . ' ' .
+                          ($v['adviser_display_name'] ?? '')
+                      ), ENT_QUOTES);
+                    ?>
+                    <tr style="border-bottom:1px solid #f1f5f9;" class="verified-vol-row" data-program="<?= htmlspecialchars($pCode) ?>" data-search="<?= $searchBlob ?>">
+                      <td style="padding:13px 14px;">
+                        <div style="font-weight:700; color:#0f172a; font-size:0.88rem;"><?= htmlspecialchars($v['student_name']) ?></div>
+                        <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">ID: <strong><?= htmlspecialchars($v['student_number'] ?: 'N/A') ?></strong></div>
                       </td>
-                      <td style="padding:14px; color:#334155; font-weight:600;">
-                        <?= htmlspecialchars($v['course'] ?: 'General Program') ?>
+                      <td style="padding:13px 14px;">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                          <span class="badge-program badge-prog-<?= htmlspecialchars($pCode) ?>"><?= htmlspecialchars($pCode) ?></span>
+                          <span style="font-weight:600; color:#1e293b; font-size:0.82rem; line-height:1.25;"><?= htmlspecialchars($v['course'] ?: 'General Program') ?></span>
+                        </div>
                       </td>
-                      <td style="padding:14px;">
-                        <div style="font-weight:800; color:#1e3a8a;"><?= htmlspecialchars($v['volunteer_role']) ?></div>
-                        <div style="font-size:0.75rem; color:#64748b; margin-top:2px;"><?= htmlspecialchars($v['event_title']) ?></div>
+                      <td style="padding:13px 14px;">
+                        <div style="font-weight:700; color:#1e293b; font-size:0.83rem;"><?= htmlspecialchars($v['club_name']) ?></div>
+                        <span style="background:#f1f5f9; color:#475569; font-size:0.70rem; font-weight:700; padding:1px 6px; border-radius:4px;"><?= htmlspecialchars($v['club_code']) ?></span>
                       </td>
-                      <td style="padding:14px; text-align:center;">
-                        <span style="font-weight:900; color:#15803d; font-size:0.95rem;"><?= number_format((float)$v['hours'], 1) ?>h</span>
+                      <td style="padding:13px 14px;">
+                        <div style="font-weight:700; color:#1e3a8a; font-size:0.84rem;"><?= htmlspecialchars($v['volunteer_role']) ?></div>
+                        <div style="font-size:0.74rem; color:#64748b; margin-top:2px;"><i class="fa-solid fa-calendar-check" style="color:#2563eb;"></i> <?= htmlspecialchars($v['event_title']) ?></div>
                       </td>
-                      <td style="padding:14px; text-align:center; color:#64748b; font-size:0.8rem;">
-                        <?= $v['verified_at'] ? date('M d, Y', strtotime($v['verified_at'])) : 'Verified' ?>
+                      <td style="padding:13px 14px; text-align:center;">
+                        <span style="font-weight:800; color:#15803d; font-size:0.92rem;"><?= number_format((float)$v['hours'], 1) ?>h</span>
                       </td>
-                      <td style="padding:14px; text-align:right;">
-                        <span class="vol-badge vol-badge-verified"><i class="fa-solid fa-circle-check"></i> Verified</span>
+                      <td style="padding:13px 14px;">
+                        <div style="font-weight:600; color:#0f172a; font-size:0.80rem;"><i class="fa-solid fa-user-check" style="color:#16a34a; font-size:0.75rem; margin-right:3px;"></i> <?= htmlspecialchars($v['adviser_display_name']) ?></div>
+                        <div style="font-size:0.72rem; color:#64748b; margin-top:1px;"><?= $v['verified_at'] ? date('M d, Y', strtotime($v['verified_at'])) : 'Verified' ?></div>
+                      </td>
+                      <td style="padding:13px 14px; text-align:center;">
+                        <span class="vol-badge vol-badge-verified" style="font-size:0.73rem; padding:3px 8px; white-space:nowrap;">
+                          <i class="fa-solid fa-circle-check"></i> Approved
+                        </span>
+                      </td>
+                      <td style="padding:13px 14px; text-align:right;">
+                        <button type="button" class="vol-btn vol-btn-secondary" style="padding:5px 9px; font-size:0.74rem; white-space:nowrap;" onclick="viewVolunteerReceipt(<?= (int)$v['id'] ?>)" title="View official verified receipt">
+                          <i class="fa-solid fa-file-invoice"></i> Receipt
+                        </button>
                       </td>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
               </table>
+
+              <!-- Filter empty state -->
+              <div id="noVerifiedRowsMsg" style="display:none; text-align:center; padding:36px 20px; color:#64748b;">
+                <i class="fa-solid fa-filter-circle-xmark" style="font-size:2rem; color:#cbd5e1; margin-bottom:8px; display:block;"></i>
+                <div style="font-weight:700; color:#1e293b;">No Matching Approved Volunteers Found</div>
+                <div style="font-size:0.8rem; margin-top:2px;">Try selecting another academic program or clearing your search query.</div>
+              </div>
             </div>
           <?php endif; ?>
         </div>
@@ -1717,9 +1965,9 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
 
 
 <!-- ══════════════════════════════════════════════════════════════
-     MODAL 4: CREATE VOLUNTEER OPPORTUNITY (Advisers & Admins)
+     MODAL 4: PROPOSE VOLUNTEER ROLE (Club Advisers Only)
 ══════════════════════════════════════════════════════════════ -->
-<?php if (in_array($sess_role, ['club_adviser', 'ssc', 'admin'])): ?>
+<?php if ($sess_role === 'club_adviser'): ?>
 <div class="modal-overlay" id="createOpportunityModal" onclick="if(event.target === this) closeModal('createOpportunityModal')">
   <div class="modal-card">
     <div style="height:6px; background:linear-gradient(90deg, #1e3a8a, #2563eb);"></div>
@@ -1733,8 +1981,8 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
           <i class="fa-solid fa-plus-circle"></i>
         </div>
         <div>
-          <h3 style="margin:0; font-size:1.15rem; font-weight:800; color:#0f172a;">Post Event Volunteer Role</h3>
-          <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">Publish roles and recruit students based on academic program</div>
+          <h3 style="margin:0; font-size:1.15rem; font-weight:800; color:#0f172a;">Propose Volunteer Role</h3>
+          <div style="font-size:0.75rem; color:#64748b; margin-top:2px;">Propose co-curricular roles for your organization events. Recognized student officers and student members can view and apply.</div>
         </div>
       </div>
 
@@ -1851,7 +2099,7 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
         <div style="display:flex; justify-content:flex-end; gap:10px; border-top:1px solid #e2e8f0; padding-top:16px;">
           <button type="button" class="vol-btn" style="background:#f1f5f9; color:#475569;" onclick="closeModal('createOpportunityModal')">Cancel</button>
           <button type="submit" class="vol-btn vol-btn-primary">
-            <i class="fa-solid fa-plus-circle"></i> Publish Role Opportunity
+            <i class="fa-solid fa-plus-circle"></i> Propose Volunteer Role
           </button>
         </div>
       </form>
@@ -1865,7 +2113,7 @@ if ($sess_role === 'club_adviser' && $adviser_club) {
 const sessRole = '<?= $sess_role ?>';
 const csrfToken = '<?= csrf_token() ?>';
 let currentReceiptData = null;
-let currentVolTab = '<?= ($sess_role === 'student') ? 'opportunities' : 'pending' ?>';
+let currentVolTab = '<?= ($sess_role === 'student') ? 'opportunities' : (in_array($sess_role, ['ssc', 'admin']) ? 'verifiedRoster' : 'pending') ?>';
 
 const pendingVolunteersData = <?= json_encode($adviser_pending_queue) ?>;
 const verifiedVolunteersData = <?= json_encode($adviser_verified_list) ?>;
@@ -1905,6 +2153,65 @@ function switchVolTab(tab) {
   }
 }
 
+// ── Academic Program Real-time Filter (SSC & Admin) ─────────────
+let currentSelectedProgram = 'all';
+
+function filterProg(progCode, btn) {
+  currentSelectedProgram = progCode;
+  
+  // Highlight pills
+  document.querySelectorAll('.prog-filter-pill').forEach(b => b.classList.remove('active'));
+  const targetPill = document.getElementById('progPill_' + progCode);
+  if (targetPill) {
+    targetPill.classList.add('active');
+  } else if (btn) {
+    btn.classList.add('active');
+  }
+
+  applyVerifiedTableFilters();
+}
+
+function handleVerifiedSearch(val) {
+  const clearBtn = document.getElementById('clearVerifiedSearchBtn');
+  if (clearBtn) clearBtn.style.display = val.trim() ? 'flex' : 'none';
+  applyVerifiedTableFilters();
+}
+
+function clearVerifiedSearch() {
+  const input = document.getElementById('verifiedSearchInput');
+  if (input) input.value = '';
+  const clearBtn = document.getElementById('clearVerifiedSearchBtn');
+  if (clearBtn) clearBtn.style.display = 'none';
+  applyVerifiedTableFilters();
+}
+
+function applyVerifiedTableFilters() {
+  const searchInput = document.getElementById('verifiedSearchInput');
+  const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  const rows = document.querySelectorAll('.verified-vol-row');
+  let visibleCount = 0;
+
+  rows.forEach(row => {
+    const rowProg = row.getAttribute('data-program') || '';
+    const rowSearch = row.getAttribute('data-search') || '';
+
+    const matchesProg = (currentSelectedProgram === 'all' || rowProg === currentSelectedProgram);
+    const matchesSearch = !query || rowSearch.includes(query);
+
+    if (matchesProg && matchesSearch) {
+      row.style.display = '';
+      visibleCount++;
+    } else {
+      row.style.display = 'none';
+    }
+  });
+
+  const emptyMsg = document.getElementById('noVerifiedRowsMsg');
+  if (emptyMsg) {
+    emptyMsg.style.display = (visibleCount === 0) ? 'block' : 'none';
+  }
+}
+
 // ── Export Dropdown Toggle ──────────────────────────────────────
 function toggleExportMenu(menuId) {
   const menu = document.getElementById(menuId);
@@ -1927,7 +2234,7 @@ function getActiveVolunteerDataset() {
   if (currentVolTab === 'verifiedRoster') {
     return {
       type: 'verified',
-      title: 'Official Verified Volunteers Roster',
+      title: 'Official Verified Volunteers Roster by Academic Program',
       data: verifiedVolunteersData
     };
   } else {
@@ -1976,7 +2283,7 @@ function exportVolunteerPDF() {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  const scopeLabel = (sessRole === 'ssc') ? 'CAMPUS-WIDE COUNCIL OVERSIGHT' : (adviserOrgName ? adviserOrgName.toUpperCase() : 'ORGANIZATION OVERSIGHT');
+  const scopeLabel = (sessRole === 'ssc' || sessRole === 'admin') ? 'CAMPUS-WIDE INSTITUTIONAL OVERSIGHT' : (adviserOrgName ? adviserOrgName.toUpperCase() : 'ORGANIZATION OVERSIGHT');
   doc.text(`OFFICIAL VOLUNTEER REPORT — ${datasetInfo.title.toUpperCase()}`, 14, 29);
 
   doc.setFont('helvetica', 'normal');
@@ -1987,19 +2294,19 @@ function exportVolunteerPDF() {
 
   const isVerified = (datasetInfo.type === 'verified');
   const tableHeaders = isVerified
-    ? [['#', 'Student Volunteer', 'ID & Program', 'Host Organization', 'Campus Event', 'Volunteer Role', 'Credited Hours', 'Verified Date', 'Status']]
-    : [['#', 'Student Volunteer', 'ID & Program', 'Host Organization', 'Campus Event', 'Volunteer Role', 'Hours', 'Date Submitted', 'Status']];
+    ? [['#', 'Student Volunteer', 'Academic Program', 'Host Organization', 'Campus Event & Role', 'Credited Hours', 'Approved By (Adviser)', 'Verified Date', 'Status']]
+    : [['#', 'Student Volunteer', 'Course & ID', 'Host Organization', 'Campus Event', 'Volunteer Role', 'Hours', 'Date Submitted', 'Status']];
 
   const tableRows = dataset.map((d, i) => [
     i + 1,
-    d.student_name || 'N/A',
-    (d.student_number ? d.student_number + '\n' : '') + (d.course || 'General Program'),
+    (d.student_name || 'N/A') + (d.student_number ? '\nID: ' + d.student_number : ''),
+    (d.program_code ? `[${d.program_code}]\n` : '') + (d.course || 'General Program'),
     (d.club_name || 'BCP') + (d.club_code ? ` (${d.club_code})` : ''),
-    d.event_title || 'N/A',
-    d.volunteer_role || 'Volunteer',
+    (d.event_title || 'N/A') + '\nRole: ' + (d.volunteer_role || 'Volunteer'),
     parseFloat(d.hours || 0).toFixed(1) + 'h',
-    isVerified ? (d.verified_at ? d.verified_at.slice(0, 10) : 'Verified') : (d.created_at ? d.created_at.slice(0, 10) : 'N/A'),
-    d.status || (isVerified ? 'Verified' : 'Pending Verification')
+    isVerified ? (d.adviser_display_name || 'Faculty Adviser') : (d.created_at ? d.created_at.slice(0, 10) : 'N/A'),
+    isVerified ? (d.verified_at ? d.verified_at.slice(0, 10) : 'Verified') : (d.status || 'Pending'),
+    d.status || (isVerified ? 'Approved' : 'Pending Verification')
   ]);
 
   doc.autoTable({
@@ -2061,10 +2368,11 @@ function printVolunteerReport() {
       <tr>
         <td style="text-align:center;">${i + 1}</td>
         <td><strong>${d.student_name}</strong><br><small style="color:#64748b;">ID: ${d.student_number || 'N/A'}</small></td>
-        <td>${d.course || 'General Program'}</td>
+        <td><strong>${d.program_code ? '[' + d.program_code + '] ' : ''}</strong>${d.course || 'General Program'}</td>
         <td>${d.club_name} (${d.club_code})</td>
         <td><strong>${d.volunteer_role}</strong><br><small style="color:#64748b;">${d.event_title}</small></td>
         <td style="text-align:center; font-weight:bold; color:#15803d;">${parseFloat(d.hours || 0).toFixed(1)}h</td>
+        <td>${d.adviser_display_name || 'Faculty Adviser'}</td>
         <td style="text-align:center;">${isVerified ? (d.verified_at ? d.verified_at.slice(0, 10) : 'Verified') : (d.created_at ? d.created_at.slice(0, 10) : 'N/A')}</td>
         <td style="text-align:center;">${d.status}</td>
       </tr>
@@ -2094,17 +2402,18 @@ function printVolunteerReport() {
         <h1>BESTLINK COLLEGE OF THE PHILIPPINES</h1>
         <p>Office of Student Affairs &bull; Supreme Student Council &bull; Co-Curricular Student Development</p>
         <p style="margin-top:6px; font-weight:bold; color:#0f172a; font-size:13px;">${datasetInfo.title.toUpperCase()}</p>
-        <p>Export Scope: ${sessRole === 'ssc' ? 'Campus-Wide Council Oversight' : 'Organization Scoped'} &bull; Printed: ${new Date().toLocaleString()} &bull; Total Records: ${dataset.length}</p>
+        <p>Export Scope: ${sessRole === 'ssc' || sessRole === 'admin' ? 'Campus-Wide Council Oversight' : 'Organization Scoped'} &bull; Printed: ${new Date().toLocaleString()} &bull; Total Records: ${dataset.length}</p>
       </div>
       <table>
         <thead>
           <tr>
             <th style="width:35px; text-align:center;">#</th>
             <th>Student Volunteer</th>
-            <th>Course / Program</th>
+            <th>Academic Program</th>
             <th>Organization</th>
             <th>Event &bull; Role</th>
             <th style="text-align:center;">Hours</th>
+            <th>Approved By (Adviser)</th>
             <th style="text-align:center;">Date</th>
             <th style="text-align:center;">Status</th>
           </tr>

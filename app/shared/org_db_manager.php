@@ -26,7 +26,7 @@ function get_org_db_name(string $club_code): string {
  * Open a MySQL connection to an organization's dedicated database.
  */
 function get_org_db_connection(string|int $club_identifier): ?mysqli {
-    global $conn;
+    global $conn, $host, $port, $user, $pass;
     $db_name = '';
 
     if (is_numeric($club_identifier)) {
@@ -47,8 +47,22 @@ function get_org_db_connection(string|int $club_identifier): ?mysqli {
         return null;
     }
 
-    $org_conn = @new mysqli(DB_HOST, DB_USER, DB_PASS, $db_name, (int)DB_PORT);
-    if ($org_conn->connect_error) {
+    $h = defined('DB_HOST') ? DB_HOST : ($host ?? '127.0.0.1');
+    $p = defined('DB_PORT') ? (int)DB_PORT : (int)($port ?? 3306);
+    $u = defined('DB_USER') ? DB_USER : ($user ?? 'root');
+    $pwd = defined('DB_PASS') ? DB_PASS : ($pass ?? '');
+
+    $profile = [
+        'host' => $h,
+        'port' => $p,
+        'user' => $u,
+        'pass' => $pwd,
+        'db'   => $db_name,
+        'ssl'  => (function_exists('bcp_get_env') ? (bcp_get_env('DB_SSL') === 'true' || bcp_get_env('MYSQL_SSL') === 'true') : false)
+    ];
+
+    $org_conn = function_exists('bcp_probe_db_profile') ? bcp_probe_db_profile($profile, false, 2) : @new mysqli($h, $u, $pwd, $db_name, $p);
+    if (!$org_conn || $org_conn->connect_error) {
         return null;
     }
     $org_conn->set_charset('utf8mb4');
@@ -66,13 +80,17 @@ function provision_org_database(mysqli $masterConn, int $club_id): bool {
 
     $db_name = get_org_db_name($club['code']);
 
-    // 1. Create dedicated database
-    if (!$masterConn->query("CREATE DATABASE IF NOT EXISTS `{$db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")) {
-        return false;
+    // 1. Create dedicated database (or verify existing if user has restricted privileges on cloud)
+    $create_ok = @$masterConn->query("CREATE DATABASE IF NOT EXISTS `{$db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    if (!$create_ok) {
+        $db_check = @$masterConn->query("SHOW DATABASES LIKE '{$db_name}'");
+        if (!$db_check || $db_check->num_rows === 0) {
+            return false;
+        }
     }
 
-    $org_conn = @new mysqli(DB_HOST, DB_USER, DB_PASS, $db_name, (int)DB_PORT);
-    if ($org_conn->connect_error) {
+    $org_conn = get_org_db_connection($club['code']);
+    if (!$org_conn || $org_conn->connect_error) {
         return false;
     }
     $org_conn->set_charset('utf8mb4');

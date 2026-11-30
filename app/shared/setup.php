@@ -1672,6 +1672,58 @@ function seedLiveSystemData(mysqli $conn, array &$messages, array &$errors): boo
         }
     }
 
+    // 15. Seed Authentic Campus & Council Announcements (If empty)
+    $chk_ann = $conn->query("SELECT COUNT(*) FROM `org_announcements`");
+    if ($chk_ann && (int)$chk_ann->fetch_row()[0] === 0) {
+        $admin_u = $conn->query("SELECT id FROM users WHERE role = 'admin' LIMIT 1")->fetch_assoc();
+        $ssc_u   = $conn->query("SELECT id FROM users WHERE role = 'ssc' LIMIT 1")->fetch_assoc();
+        $adv_u   = $conn->query("SELECT id FROM users WHERE username = 'cssec.adviser' LIMIT 1")->fetch_assoc();
+
+        $admin_id = $admin_u ? (int)$admin_u['id'] : 59;
+        $ssc_id   = $ssc_u ? (int)$ssc_u['id'] : 58;
+        $adv_id   = $adv_u ? (int)$adv_u['id'] : 17;
+
+        $ann_samples = [
+            [
+                NULL, 'System', $admin_id,
+                'Midterm Co-Curricular Clearance & Accreditation Advisory',
+                'Institutional Advisory', 'Important', 'Published', 1,
+                'All recognized student organizations, faculty advisers, and council committees are requested to ensure all event attendance logs and volunteer hours are filed before the upcoming midterm review.',
+                'All Campus Users', 'In-App, Email'
+            ],
+            [
+                NULL, 'Council', $ssc_id,
+                'General Student Council Assembly on Student Leadership & Grants',
+                'Council Assembly', 'Urgent', 'Published', 1,
+                'The Supreme Student Council invites all student leaders, organization officers, and active members to the General Council Assembly at the University Auditorium on Friday at 2:00 PM.',
+                'All Students', 'In-App, Portal'
+            ],
+            [
+                1, 'Club', $adv_id,
+                'CSSEC Codefest 2026: Team Registration & Volunteer Crew Briefing',
+                'Event Broadcast', 'Normal', 'Published', 0,
+                'Registration for the annual CSSEC Codefest is officially open! Stage and network crew volunteers are invited to attend our orientation briefing this Wednesday.',
+                'All Members', 'In-App'
+            ],
+            [
+                NULL, 'System', $admin_id,
+                'Scheduled System Maintenance & Server Optimization Window',
+                'System Maintenance', 'Normal', 'Published', 0,
+                'Scheduled maintenance will be carried out this Saturday from 11:00 PM to 1:00 AM. Student attendance tracking and voting will remain accessible offline.',
+                'All Campus Users', 'In-App'
+            ]
+        ];
+
+        $ann_stmt = $conn->prepare("INSERT INTO `org_announcements` (`club_id`, `scope`, `author_id`, `title`, `category`, `priority`, `status`, `is_pinned`, `content`, `target_group`, `channels`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        if ($ann_stmt) {
+            foreach ($ann_samples as $a) {
+                $ann_stmt->bind_param('isissssisss', $a[0], $a[1], $a[2], $a[3], $a[4], $a[5], $a[6], $a[7], $a[8], $a[9], $a[10]);
+                $ann_stmt->execute();
+            }
+            $ann_stmt->close();
+        }
+    }
+
     // 8. Seed Multi-Tier Inter-Club Group Chats (Club General, Club Executive, Advisers & SSC)
     seedChatGroupsAndStarterMessages($conn, $messages, $errors);
 
