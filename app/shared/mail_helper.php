@@ -61,24 +61,37 @@ function send_via_resend_api(
 
     // 1. Primary: cURL
     if (function_exists('curl_init')) {
-        $ch = curl_init('https://api.resend.com/emails');
-        curl_setopt_array($ch, [
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => $jsonPayload,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER     => [
-                'Authorization: Bearer ' . $api_key,
-                'Content-Type: application/json',
-                'User-Agent: BCP-Portal/2.0'
-            ],
-            CURLOPT_TIMEOUT        => 8,
-            CURLOPT_SSL_VERIFYPEER => true
-        ]);
+        $execResendCurl = function (bool $verifySsl) use ($api_key, $jsonPayload): array {
+            $ch = curl_init('https://api.resend.com/emails');
+            curl_setopt_array($ch, [
+                CURLOPT_POST           => true,
+                CURLOPT_POSTFIELDS     => $jsonPayload,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER     => [
+                    'Authorization: Bearer ' . $api_key,
+                    'Content-Type: application/json',
+                    'User-Agent: BCP-Portal/2.0'
+                ],
+                CURLOPT_TIMEOUT        => 10,
+                CURLOPT_SSL_VERIFYPEER => $verifySsl,
+                CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0
+            ]);
 
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlErr  = curl_error($ch);
-        curl_close($ch);
+            $response = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curlErr  = curl_error($ch);
+            $curlNo   = curl_errno($ch);
+            curl_close($ch);
+
+            return [$response, $httpCode, $curlErr, $curlNo];
+        };
+
+        [$response, $httpCode, $curlErr, $curlNo] = $execResendCurl(true);
+
+        // Retry without local CA verification if the host (e.g. XAMPP Windows or minimal container) lacks a CA bundle
+        if ($curlErr && (in_array($curlNo, [60, 77, 51, 58, 83], true) || stripos($curlErr, 'SSL certificate') !== false || stripos($curlErr, 'local issuer') !== false)) {
+            [$response, $httpCode, $curlErr, $curlNo] = $execResendCurl(false);
+        }
 
         if (!$curlErr && $httpCode >= 200 && $httpCode < 300) {
             $resData = @json_decode($response, true);
@@ -172,54 +185,82 @@ function send_system_email(
         } catch (Throwable $e) {}
     }
 
-    // Check environment variable overrides (Environment variables take precedence over DB defaults)
-    $env_mailer = getenv('MAIL_MAILER');
+    // Check environment variable overrides (check getenv, $_ENV, and $_SERVER via bcp_get_env)
+    $getEnv = function (string $key): string {
+        if (function_exists('bcp_get_env')) {
+            return trim((string)(bcp_get_env($key, '') ?? ''));
+        }
+        $v = getenv($key);
+        if ($v !== false && $v !== '') return trim((string)$v);
+        if (!empty($_ENV[$key])) return trim((string)$_ENV[$key]);
+        if (!empty($_SERVER[$key])) return trim((string)$_SERVER[$key]);
+        return '';
+    };
+
+    $env_mailer = $getEnv('MAIL_MAILER');
     if (!empty($env_mailer)) {
-        $mail_mailer = strtolower(trim($env_mailer));
+        $mail_mailer = strtolower($env_mailer);
     }
-    $env_resend_key = getenv('RESEND_API_KEY');
+    $env_resend_key = $getEnv('RESEND_API_KEY');
     if (!empty($env_resend_key)) {
-        $resend_api_key = trim($env_resend_key);
+        $resend_api_key = $env_resend_key;
     }
-    $env_host = getenv('MAIL_HOST') ?: (getenv('SMTP_HOST') ?: '');
+    $env_host = $getEnv('MAIL_HOST') ?: $getEnv('SMTP_HOST');
     if (!empty($env_host) && $env_host !== '127.0.0.1') {
-        $smtp_host = trim($env_host);
+        $smtp_host = $env_host;
     }
-    $env_port = getenv('MAIL_PORT') ?: (getenv('SMTP_PORT') ?: '');
+    $env_port = $getEnv('MAIL_PORT') ?: $getEnv('SMTP_PORT');
     if (!empty($env_port)) {
         $smtp_port = (int)$env_port;
     }
-    $env_user = getenv('MAIL_USERNAME') ?: (getenv('SMTP_USER') ?: (getenv('SMTP_USERNAME') ?: ''));
+    $env_user = $getEnv('MAIL_USERNAME') ?: ($getEnv('SMTP_USER') ?: $getEnv('SMTP_USERNAME'));
     if (!empty($env_user)) {
-        $smtp_user = trim($env_user);
+        $smtp_user = $env_user;
     }
-    $env_pass = getenv('MAIL_PASSWORD') ?: (getenv('SMTP_PASS') ?: (getenv('SMTP_PASSWORD') ?: ''));
+    $env_pass = $getEnv('MAIL_PASSWORD') ?: ($getEnv('SMTP_PASS') ?: $getEnv('SMTP_PASSWORD'));
     if (!empty($env_pass)) {
-        $smtp_pass = trim($env_pass);
+        $smtp_pass = $env_pass;
     }
-    $env_from = getenv('MAIL_FROM_ADDRESS') ?: (getenv('SMTP_FROM_EMAIL') ?: (getenv('SMTP_FROM') ?: ''));
+    $env_from = $getEnv('MAIL_FROM_ADDRESS') ?: ($getEnv('SMTP_FROM_EMAIL') ?: $getEnv('SMTP_FROM'));
     if (!empty($env_from)) {
-        $mail_from_email = trim($env_from);
+        $mail_from_email = $env_from;
     }
-    $env_name = getenv('MAIL_FROM_NAME') ?: (getenv('SMTP_FROM_NAME') ?: '');
+    $env_name = $getEnv('MAIL_FROM_NAME') ?: $getEnv('SMTP_FROM_NAME');
     if (!empty($env_name)) {
-        $mail_from_name = trim($env_name);
+        $mail_from_name = $env_name;
     }
-    $env_crypto = getenv('MAIL_ENCRYPTION') ?: (getenv('SMTP_CRYPTO') ?: (getenv('SMTP_ENCRYPTION') ?: ''));
+    $env_crypto = $getEnv('MAIL_ENCRYPTION') ?: ($getEnv('SMTP_CRYPTO') ?: $getEnv('SMTP_ENCRYPTION'));
     if (!empty($env_crypto)) {
-        $smtp_crypto = strtolower(trim($env_crypto));
+        $smtp_crypto = strtolower($env_crypto);
     }
     if (empty($smtp_crypto)) {
         $smtp_crypto = ($smtp_port === 465) ? 'ssl' : 'tls';
     }
 
-    // 1. Attempt Resend REST API if configured or active
-    $use_resend = ($mail_mailer === 'resend' || !empty($resend_api_key) || !empty($env_resend_key));
+    $transport_errors = [];
+
+    // 1. Attempt Resend REST API if an API key is configured
+    $active_resend_key = !empty($resend_api_key) ? $resend_api_key : $env_resend_key;
+    $use_resend = !empty($active_resend_key) && ($mail_mailer === 'resend' || !empty($env_resend_key) || !empty($resend_api_key));
     if ($use_resend) {
-        $active_resend_key = !empty($resend_api_key) ? $resend_api_key : (getenv('RESEND_API_KEY') ?: '');
-        $active_resend_from = (!empty($mail_from_email) && strpos($mail_from_email, '@') !== false && !str_ends_with($mail_from_email, '@bcp.edu.ph'))
-            ? $mail_from_email
-            : 'onboarding@resend.dev';
+        // Resend rejects unverified public/free-mail domains (gmail.com, yahoo.com, outlook.com, etc.)
+        // and unverified school demo domains (*.bcp.edu.ph). Fall back to onboarding@resend.dev for those.
+        $unverified_resend_domains = [
+            '@gmail.com', '@googlemail.com', '@yahoo.com', '@ymail.com',
+            '@outlook.com', '@hotmail.com', '@live.com', '@icloud.com',
+            '@bcp.edu.ph', '@student.bcp.edu.ph', '@adviser.bcp.edu.ph'
+        ];
+        $from_lower = strtolower(trim($mail_from_email));
+        $is_blocked_resend_domain = empty($from_lower) || strpos($from_lower, '@') === false;
+        if (!$is_blocked_resend_domain) {
+            foreach ($unverified_resend_domains as $dom) {
+                if (str_ends_with($from_lower, $dom)) {
+                    $is_blocked_resend_domain = true;
+                    break;
+                }
+            }
+        }
+        $active_resend_from = $is_blocked_resend_domain ? 'onboarding@resend.dev' : $mail_from_email;
         $active_from_name = !empty($mail_from_name) ? $mail_from_name : 'BCP Co-Curricular Management System';
 
         $resendResult = send_via_resend_api(
@@ -235,6 +276,8 @@ function send_system_email(
         if ($resendResult['success']) {
             return $resendResult;
         }
+        $transport_errors[] = $resendResult['message'] ?? 'Resend API failed';
+        error_log('[BCP-MAIL] Resend delivery failed: ' . ($resendResult['message'] ?? 'unknown'));
     }
 
     // 2. Attempt SMTP on configured port (e.g. 587 TLS)
@@ -244,8 +287,9 @@ function send_system_email(
         if ($smtpResult['success']) {
             return $smtpResult;
         }
+        $transport_errors[] = "SMTP({$smtp_port}): " . ($smtpResult['message'] ?? 'failed');
 
-        // 1.1 Automatic Multi-Port Failover:
+        // 2.1 Automatic Multi-Port Failover:
         // Cloud container environments like Railway can occasionally filter or throttle port 587 (TLS).
         // If the primary port fails, immediately retry on the alternate port (Port 465 SSL or Port 587 TLS).
         $altPort = ($smtp_port === 587) ? 465 : 587;
@@ -254,9 +298,11 @@ function send_system_email(
         if ($altResult['success']) {
             return $altResult;
         }
+        $transport_errors[] = "SMTP({$altPort}): " . ($altResult['message'] ?? 'failed');
+        error_log('[BCP-MAIL] SMTP failover failed: ' . implode(' | ', $transport_errors));
     }
 
-    // 2. Fallback to PHP native mail()
+    // 3. Fallback to PHP native mail()
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
     $headers = [];
     $headers[] = 'MIME-Version: 1.0';
@@ -268,10 +314,11 @@ function send_system_email(
     $headerStr = implode("\r\n", $headers);
     $sent = @mail($to_email, $encodedSubject, $html_body, $headerStr);
 
+    $detail = !empty($transport_errors) ? ' Details: ' . implode(' ; ', $transport_errors) : '';
     return [
         'success' => $sent,
         'method'  => 'mail',
-        'message' => $sent ? 'Email delivered via PHP mail().' : 'PHP mail() returned false (server mail transport offline).'
+        'message' => $sent ? 'Email delivered via PHP mail().' : ('All mail transports failed.' . $detail)
     ];
 }
 
@@ -727,7 +774,7 @@ function send_mfa_verification_code(
         $user_email,
         $user_name,
         $res['code'],
-        (int)($res['expiry_minutes'] ?? 1)
+        (int)($res['expiry_minutes'] ?? 5)
     );
 
     $res['mail_result'] = $mailRes;

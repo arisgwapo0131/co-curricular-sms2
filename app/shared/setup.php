@@ -469,15 +469,15 @@ function patchSystemDatabaseSchemas(mysqli $conn, array &$messages, array &$erro
         'mfa_expiry_minutes'            => '10',
         'mfa_resend_cooldown'           => '60',
         'mfa_allow_dev_preview'         => '0',
-        'mail_mailer'                   => getenv('MAIL_MAILER') ?: 'resend',
-        'resend_api_key'                => getenv('RESEND_API_KEY') ?: '',
-        'smtp_host'                     => getenv('MAIL_HOST') ?: (getenv('SMTP_HOST') ?: 'smtp.gmail.com'),
-        'smtp_port'                     => getenv('MAIL_PORT') ?: (getenv('SMTP_PORT') ?: '587'),
-        'smtp_user'                     => getenv('MAIL_USERNAME') ?: (getenv('SMTP_USER') ?: 'cgales923@gmail.com'),
-        'smtp_pass'                     => getenv('MAIL_PASSWORD') ?: (getenv('SMTP_PASS') ?: 'grmm zqtb worn wxie'),
-        'smtp_crypto'                   => getenv('MAIL_ENCRYPTION') ?: (getenv('SMTP_CRYPTO') ?: 'tls'),
+        'mail_mailer'                   => (function_exists('bcp_get_env') ? bcp_get_env('MAIL_MAILER') : getenv('MAIL_MAILER')) ?: 'resend',
+        'resend_api_key'                => (function_exists('bcp_get_env') ? bcp_get_env('RESEND_API_KEY') : getenv('RESEND_API_KEY')) ?: '',
+        'smtp_host'                     => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_HOST') ?: bcp_get_env('SMTP_HOST')) : (getenv('MAIL_HOST') ?: getenv('SMTP_HOST'))) ?: 'smtp.gmail.com',
+        'smtp_port'                     => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_PORT') ?: bcp_get_env('SMTP_PORT')) : (getenv('MAIL_PORT') ?: getenv('SMTP_PORT'))) ?: '587',
+        'smtp_user'                     => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_USERNAME') ?: bcp_get_env('SMTP_USER')) : (getenv('MAIL_USERNAME') ?: getenv('SMTP_USER'))) ?: 'cgales923@gmail.com',
+        'smtp_pass'                     => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_PASSWORD') ?: bcp_get_env('SMTP_PASS')) : (getenv('MAIL_PASSWORD') ?: getenv('SMTP_PASS'))) ?: 'grmm zqtb worn wxie',
+        'smtp_crypto'                   => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_ENCRYPTION') ?: bcp_get_env('SMTP_CRYPTO')) : (getenv('MAIL_ENCRYPTION') ?: getenv('SMTP_CRYPTO'))) ?: 'tls',
         'mail_from_name'                => 'Bestlink College of the Philippines',
-        'mail_from_email'               => getenv('MAIL_FROM_ADDRESS') ?: (getenv('SMTP_FROM_EMAIL') ?: 'cgales923@gmail.com')
+        'mail_from_email'               => (function_exists('bcp_get_env') ? (bcp_get_env('MAIL_FROM_ADDRESS') ?: bcp_get_env('SMTP_FROM_EMAIL')) : (getenv('MAIL_FROM_ADDRESS') ?: getenv('SMTP_FROM_EMAIL'))) ?: 'onboarding@resend.dev'
     ];
     $s_stmt = $conn->prepare("INSERT INTO system_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = IF(setting_value = '' OR setting_value IS NULL, VALUES(setting_value), setting_value)");
     if ($s_stmt) {

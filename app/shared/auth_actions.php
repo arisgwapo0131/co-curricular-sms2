@@ -198,8 +198,8 @@ try {
         } catch (Throwable $e) {}
 
         // Environment variable override (e.g. MFA_ENABLED=0 in Railway)
-        $env_mfa = getenv('MFA_ENABLED');
-        if ($env_mfa !== false) {
+        $env_mfa = function_exists('bcp_get_env') ? bcp_get_env('MFA_ENABLED') : getenv('MFA_ENABLED');
+        if ($env_mfa !== false && $env_mfa !== null && $env_mfa !== '') {
             $mfa_enabled = ($env_mfa === '1' || strtolower($env_mfa) === 'true' || strtolower($env_mfa) === 'on');
         }
 

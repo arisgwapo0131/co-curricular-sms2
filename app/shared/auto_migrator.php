@@ -43,21 +43,37 @@ function auto_initialize_database(mysqli $conn): bool {
                 }
             }
 
-            // Ensure system_settings has Gmail SMTP configuration
-            @$conn->query("INSERT INTO system_settings (setting_key, setting_value) VALUES 
-                ('smtp_host', 'smtp.gmail.com'),
-                ('smtp_port', '587'),
-                ('smtp_user', 'cgales923@gmail.com'),
-                ('smtp_pass', 'grmm zqtb worn wxie'),
-                ('smtp_crypto', 'tls'),
-                ('mail_from_name', 'Bestlink College of the Philippines'),
-                ('mail_from_email', 'cgales923@gmail.com'),
-                ('mfa_enabled', '1'),
-                ('mfa_allow_dev_preview', '0'),
-                ('mfa_expiry_minutes', '5'),
-                ('mfa_resend_cooldown', '60'),
-                ('mfa_test_recipient', 'pangilinanarisguillersaret@gmail.com')
-            ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
+            // Ensure system_settings has mail & MFA defaults without overwriting configured values
+            $env_mailer = function_exists('bcp_get_env') ? (bcp_get_env('MAIL_MAILER', '') ?: '') : (getenv('MAIL_MAILER') ?: '');
+            $env_resend = function_exists('bcp_get_env') ? (bcp_get_env('RESEND_API_KEY', '') ?: '') : (getenv('RESEND_API_KEY') ?: '');
+            $env_from   = function_exists('bcp_get_env') ? (bcp_get_env('MAIL_FROM_ADDRESS', '') ?: '') : (getenv('MAIL_FROM_ADDRESS') ?: '');
+            $default_mailer = $env_mailer ?: (!empty($env_resend) ? 'resend' : 'smtp');
+            $default_from   = $env_from ?: (!empty($env_resend) ? 'onboarding@resend.dev' : 'cgales923@gmail.com');
+
+            $mail_defaults = [
+                'mail_mailer'           => $default_mailer,
+                'resend_api_key'        => $env_resend,
+                'smtp_host'             => 'smtp.gmail.com',
+                'smtp_port'             => '587',
+                'smtp_user'             => 'cgales923@gmail.com',
+                'smtp_pass'             => 'grmm zqtb worn wxie',
+                'smtp_crypto'           => 'tls',
+                'mail_from_name'        => 'Bestlink College of the Philippines',
+                'mail_from_email'       => $default_from,
+                'mfa_enabled'           => '1',
+                'mfa_allow_dev_preview' => '0',
+                'mfa_expiry_minutes'    => '5',
+                'mfa_resend_cooldown'   => '60',
+                'mfa_test_recipient'    => 'pangilinanarisguillersaret@gmail.com',
+            ];
+            $m_stmt = @$conn->prepare("INSERT INTO system_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = IF(setting_value = '' OR setting_value IS NULL, VALUES(setting_value), setting_value)");
+            if ($m_stmt) {
+                foreach ($mail_defaults as $mk => $mv) {
+                    $m_stmt->bind_param('ss', $mk, $mv);
+                    @$m_stmt->execute();
+                }
+                $m_stmt->close();
+            }
 
             // Ensure high-performance composite indexes exist safely across MySQL 8.0 & MariaDB
             if (!function_exists('bcp_safe_add_index')) {
