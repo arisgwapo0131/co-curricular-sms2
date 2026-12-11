@@ -607,7 +607,9 @@ function issue_mfa_code(
     $ua = substr($_SERVER['HTTP_USER_AGENT'] ?? 'Unknown Agent', 0, 255);
 
     // 5. Store in database using MySQL NOW() + INTERVAL so PHP/MySQL timezone skew never expires codes early
-    $ins_sql = "INSERT INTO mfa_codes (user_id, email, code, purpose, expires_at, is_used, attempts, max_attempts, ip_address, user_agent) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 0, 0, 5, ?, ?)";
+    // Use sanitized integer literal for INTERVAL so prepared statements work across all MySQL 5.7/8.x & MariaDB 10.x versions
+    $safe_expiry = max(1, (int)$expiry_minutes);
+    $ins_sql = "INSERT INTO mfa_codes (user_id, email, code, purpose, expires_at, is_used, attempts, max_attempts, ip_address, user_agent) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL {$safe_expiry} MINUTE), 0, 0, 5, ?, ?)";
     $ins_stmt = $conn->prepare($ins_sql);
     if (!$ins_stmt) {
         // Self-heal mfa_codes table if missing on a fresh cloud deployment
@@ -632,7 +634,7 @@ function issue_mfa_code(
             return ['success' => false, 'message' => 'Database error preparing MFA verification record: ' . $conn->error];
         }
     }
-    $ins_stmt->bind_param('isssiss', $user_id, $clean_email, $code, $purpose, $expiry_minutes, $ip, $ua);
+    $ins_stmt->bind_param('isssss', $user_id, $clean_email, $code, $purpose, $ip, $ua);
     $ins_stmt->execute();
     $code_id = $conn->insert_id;
     $ins_stmt->close();
