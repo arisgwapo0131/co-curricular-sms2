@@ -432,6 +432,41 @@ $current_page_title = $page_titles[$sess_role] ?? 'Performance Reports & Analyti
     background: #059669;
     box-shadow: 0 2px 6px rgba(5,150,105,0.2);
   }
+  .row-actions-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .btn-pdf-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 11px;
+    background: #dc2626;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(220,38,38,0.2);
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .btn-pdf-row:hover {
+    background: #b91c1c;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(220,38,38,0.28);
+  }
+  .btn-pdf-row:disabled,
+  .btn-pdf-row.is-loading {
+    background: #64748b;
+    cursor: wait;
+    box-shadow: none;
+    transform: none;
+  }
 
   /* Responsive layout for tablets and mobile: transforms table rows into clean cards with zero horizontal scroll */
   @media (max-width: 920px) {
@@ -1020,6 +1055,28 @@ $current_page_title = $page_titles[$sess_role] ?? 'Performance Reports & Analyti
   }
   .btn-export-csv:hover { background: #047857; }
 
+  .btn-export-pdf {
+    background: #dc2626;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+    box-shadow: 0 2px 6px rgba(220,38,38,0.25);
+  }
+  .btn-export-pdf:hover { background: #b91c1c; }
+  .btn-export-pdf:disabled {
+    background: #64748b;
+    cursor: wait;
+    box-shadow: none;
+  }
+
   .btn-print {
     background: #334155;
     color: #fff;
@@ -1070,7 +1127,7 @@ $current_page_title = $page_titles[$sess_role] ?? 'Performance Reports & Analyti
   @media print {
     body { overflow: visible !important; }
     .sidebar, .topbar, .page-title-bar, .metrics-grid,
-    .report-catalog-card, .btn-print, .btn-export-csv, .btn-close-report, .footer { display: none !important; }
+    .report-catalog-card, .btn-print, .btn-export-csv, .btn-export-pdf, .btn-pdf-row, .btn-close-report, .footer { display: none !important; }
     .report-modal-overlay {
       position: static !important;
       display: block !important;
@@ -2981,7 +3038,10 @@ $current_page_title = $page_titles[$sess_role] ?? 'Performance Reports & Analyti
         </div>
         <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
           <button type="button" class="btn-export-csv" onclick="exportReportToCSV()"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
-          <button type="button" class="btn-print" onclick="window.print()"><i class="fa-solid fa-print"></i> Print / PDF</button>
+          <?php if (in_array($sess_role, ['ssc', 'club_adviser', 'admin', 'super_admin', 'staff'], true)): ?>
+          <button type="button" class="btn-export-pdf" id="btnModalExportPdf" onclick="exportReportToPDF(this)"><i class="fa-solid fa-file-pdf"></i> Export PDF</button>
+          <?php endif; ?>
+          <button type="button" class="btn-print" onclick="window.print()"><i class="fa-solid fa-print"></i> Print</button>
           <button type="button" class="btn-close-report" onclick="closeReportOutput()" title="Close report popup"><i class="fa-solid fa-xmark"></i> Close</button>
         </div>
       </div>
@@ -2999,8 +3059,12 @@ $current_page_title = $page_titles[$sess_role] ?? 'Performance Reports & Analyti
 <div id="toast" class="toast-notification" style="display:none;"></div>
 <script src="../js/dashboard.js?v=<?= @filemtime(__DIR__ . '/../js/dashboard.js') ?: '20261111' ?>"></script>
 <script>
+const REPORT_USER_ROLE = <?= json_encode($sess_role) ?>;
+const REPORT_USER_NAME = <?= json_encode(trim(($sess_first ?? '') . ' ' . ($sess_last ?? ''))) ?>;
+const CAN_EXPORT_PDF = <?= in_array($sess_role, ['ssc', 'club_adviser', 'admin', 'super_admin', 'staff'], true) ? 'true' : 'false' ?>;
 let selectedReportType = '';
 let currentReportData = null;
+let currentReportRefCode = '';
 
 const reportNames = {
   // 10 Co-Curricular Microservices
@@ -3040,8 +3104,8 @@ const reportNames = {
 };
 
 function handleRowClick(event, type) {
-  // If user clicked inside the button itself, let the button onclick handler handle it
-  if (event.target.closest('.btn-gen-row')) return;
+  // If user clicked inside an action button, let the button onclick handler handle it
+  if (event.target.closest('.btn-gen-row') || event.target.closest('.btn-pdf-row')) return;
   const btn = document.querySelector(`.btn-gen-row[data-type="${type}"]`);
   generateReportType(type, btn, event);
 }
@@ -3144,6 +3208,7 @@ function renderReport(rpt) {
   const clubName = rpt.club ? rpt.club.name : 'Bestlink College of the Philippines';
   const clubCode = rpt.club ? rpt.club.code : 'BCP';
   const refCode = 'BCP-RPT-' + Math.floor(100000 + Math.random() * 900000);
+  currentReportRefCode = refCode;
 
   // 1. Formal Institutional Letterhead
   html += `
@@ -3396,6 +3461,115 @@ function exportReportToCSV() {
   link.click();
   document.body.removeChild(link);
 }
+
+function showReportToast(msg, isError) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  t.textContent = msg;
+  t.style.display = 'block';
+  t.style.background = isError ? '#dc2626' : '#059669';
+  t.style.color = '#ffffff';
+  clearTimeout(t._hideTimer);
+  t._hideTimer = setTimeout(() => { t.style.display = 'none'; }, 3200);
+}
+
+async function exportReportToPDF(btnEl) {
+  if (!CAN_EXPORT_PDF) return;
+  if (!currentReportData) {
+    showReportToast('Please generate a report first before exporting to PDF.', true);
+    return;
+  }
+  const origHtml = btnEl ? btnEl.innerHTML : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Exporting...';
+  }
+  try {
+    const searchInput = document.querySelector('#reportBody .report-search-input');
+    const activeSearch = searchInput ? searchInput.value : '';
+    const res = await window.BCPReportPDF.generate(currentReportData, {
+      userName: REPORT_USER_NAME,
+      userRole: REPORT_USER_ROLE,
+      refCode: currentReportRefCode,
+      logoSrc: '../images/BCP_LOGO.png',
+      activeSearch: activeSearch
+    });
+    showReportToast('PDF exported: ' + res.filename + ' (' + res.pages + ' page' + (res.pages > 1 ? 's' : '') + ')', false);
+  } catch (err) {
+    console.error('PDF export error:', err);
+    showReportToast('Failed to generate PDF: ' + (err.message || 'Unknown error'), true);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = origHtml || '<i class="fa-solid fa-file-pdf"></i> Export PDF';
+    }
+  }
+}
+
+async function quickExportReportPDF(type, btnEl, event) {
+  if (event) event.stopPropagation();
+  if (!CAN_EXPORT_PDF) return;
+
+  const origHtml = btnEl ? btnEl.innerHTML : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.classList.add('is-loading');
+    btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> PDF...';
+  }
+  try {
+    const fd = new FormData();
+    fd.append('action', 'get_report');
+    fd.append('report_type', type);
+    const resp = await fetch('../shared/report_actions.php', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!data.success) {
+      showReportToast(data.message || 'Unable to fetch report data for PDF export.', true);
+      return;
+    }
+    const refCode = 'BCP-RPT-' + Math.floor(100000 + Math.random() * 900000);
+    const res = await window.BCPReportPDF.generate(data, {
+      userName: REPORT_USER_NAME,
+      userRole: REPORT_USER_ROLE,
+      refCode: refCode,
+      logoSrc: '../images/BCP_LOGO.png'
+    });
+    showReportToast('PDF exported: ' + res.filename, false);
+  } catch (err) {
+    console.error('Quick PDF export error:', err);
+    showReportToast('Failed to export PDF. Please try again.', true);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.classList.remove('is-loading');
+      btnEl.innerHTML = origHtml || '<i class="fa-solid fa-file-pdf"></i> PDF';
+    }
+  }
+}
+
+// Inject clean one-click Export PDF button next to every report row's Generate button (SSC, Adviser, Admin)
+document.addEventListener('DOMContentLoaded', function () {
+  if (!CAN_EXPORT_PDF) return;
+  document.querySelectorAll('#reportCatalogTable .btn-gen-row').forEach(function (genBtn) {
+    const type = genBtn.getAttribute('data-type');
+    if (!type || genBtn.parentElement.querySelector('.btn-pdf-row')) return;
+    const td = genBtn.parentElement;
+    const wrap = document.createElement('div');
+    wrap.className = 'row-actions-wrap';
+    td.insertBefore(wrap, genBtn);
+    wrap.appendChild(genBtn);
+
+    const pdfBtn = document.createElement('button');
+    pdfBtn.type = 'button';
+    pdfBtn.className = 'btn-pdf-row';
+    pdfBtn.setAttribute('data-type', type);
+    pdfBtn.title = 'Export clean PDF report';
+    pdfBtn.innerHTML = '<i class="fa-solid fa-file-pdf"></i> PDF';
+    pdfBtn.addEventListener('click', function (ev) {
+      quickExportReportPDF(type, pdfBtn, ev);
+    });
+    wrap.appendChild(pdfBtn);
+  });
+});
 </script>
 </body>
 </html>

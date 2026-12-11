@@ -1081,6 +1081,11 @@ if (!empty($selected_club_code) || !empty($selected_club_id)) {
                 <button class="card-btn btn-sm" id="exportCsvBtn" style="background:#2563eb; color:#fff; font-weight:700; border-radius:8px; padding:8px 16px;">
                   <i class="fa-solid fa-download"></i> Export Roster (CSV)
                 </button>
+                <?php if (in_array($sess_role, ['club_adviser', 'ssc', 'admin', 'super_admin', 'staff'], true)): ?>
+                <button class="card-btn btn-sm" id="exportPdfBtn" style="background:#dc2626; color:#fff; font-weight:700; border-radius:8px; padding:8px 16px;">
+                  <i class="fa-solid fa-file-pdf"></i> Export PDF
+                </button>
+                <?php endif; ?>
               </div>
             </div>
 
@@ -2173,6 +2178,95 @@ if (!empty($selected_club_code) || !empty($selected_club_id)) {
           a.click(); URL.revokeObjectURL(url);
           showAlert('Roster exported successfully!', 'success');
         });
+    });
+
+    // -- Export PDF (Clean Institutional Roster Report) -----------
+    document.getElementById('exportPdfBtn')?.addEventListener('click', async function () {
+      const btn = this;
+      const origHtml = btn.innerHTML;
+      const orgSelect = document.getElementById('rosterFilterOrg');
+      const selectedOrg = (orgSelect?.value || 'all').trim();
+      const selectedOpt = orgSelect ? orgSelect.options[orgSelect.selectedIndex] : null;
+      const selectedOrgName = (selectedOrg !== 'all' && selectedOpt?.dataset?.name)
+        ? selectedOpt.dataset.name
+        : 'All Accredited Organizations';
+      const exportUrl = '../shared/roster_actions.php?action=export_csv' + (selectedOrg !== 'all' ? '&club_code=' + encodeURIComponent(selectedOrg) : '');
+
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Exporting...';
+      try {
+        if (!window.BCPReportPDF || typeof window.BCPReportPDF.generate !== 'function') {
+          throw new Error('PDF exporter is still loading. Please try again.');
+        }
+        const resp = await fetch(exportUrl);
+        const data = await resp.json();
+        if (!data.success) {
+          showAlert(data.message || 'Unable to fetch roster data.', 'error');
+          return;
+        }
+        const rows = Array.isArray(data.csv_data) ? data.csv_data : [];
+        if (!rows.length) {
+          showAlert('No active members to export for this selection.', 'error');
+          return;
+        }
+
+        const totalMembers = rows.length;
+        const officers = rows.filter(r => /officer|president|vice|secretary|treasurer|auditor|pio/i.test(r.member_role || '')).length;
+        const advisers = rows.filter(r => /adviser/i.test(r.member_role || '')).length;
+        const distinctOrgs = new Set(rows.map(r => r.code || r.club_name).filter(Boolean)).size;
+
+        const payload = {
+          title: (selectedOrg !== 'all' ? selectedOrg + ' ' : '') + 'Active Organization Member Roster',
+          report_type: 'student_club_memberships',
+          club: {
+            name: selectedOrgName,
+            code: selectedOrg !== 'all' ? selectedOrg : 'BCP'
+          },
+          date_generated: new Date().toLocaleString('en-US', {
+            year: 'numeric', month: 'long', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', hour12: true
+          }),
+          executive_summary: {
+            headline: 'Official Active Organization Roster Summary',
+            narrative: 'This official roster report lists ' + totalMembers + ' active verified member(s) across ' + distinctOrgs + ' organization(s) in the selected scope (' + selectedOrgName + ').',
+            key_findings: [
+              'Total Active Members: ' + totalMembers + ' verified student & officer record(s).',
+              'Student Officers: ' + officers + ' leadership role(s) logged in active standing.',
+              'Organizations Covered: ' + distinctOrgs + ' accredited student organization(s).'
+            ]
+          },
+          summary_cards: [
+            { label: 'Active Members', value: String(totalMembers), color: '#2563eb' },
+            { label: 'Student Officers', value: String(officers), color: '#059669' },
+            { label: 'Advisers Listed', value: String(advisers), color: '#7c3aed' },
+            { label: 'Organizations', value: String(distinctOrgs), color: '#0284c7' }
+          ],
+          columns: ['Student No.', 'Full Name', 'Email', 'Year & Section', 'Organization', 'Role', 'Date Joined'],
+          data: rows.map(r => [
+            r.student_number || 'N/A',
+            ((r.first_name || '') + ' ' + (r.last_name || '')).trim(),
+            r.email || '',
+            ((r.year_level || '') + (r.section ? ' - ' + r.section : '')).trim() || 'N/A',
+            (r.club_name || '') + (r.code ? ' (' + r.code + ')' : ''),
+            r.member_role || 'Member',
+            r.joined_at ? String(r.joined_at).slice(0, 10) : ''
+          ])
+        };
+
+        const cfg = window.BCP_MODULE_PDF_CONFIG || {};
+        const res = await window.BCPReportPDF.generate(payload, {
+          userName: cfg.userName || '',
+          userRole: cfg.role || '',
+          logoSrc: '../images/BCP_LOGO.png'
+        });
+        showAlert('Roster PDF exported: ' + res.filename, 'success');
+      } catch (err) {
+        console.error('Roster PDF export error:', err);
+        showAlert('Failed to export Roster PDF: ' + (err.message || 'Unknown error'), 'error');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     });
 
     // Global references for modal viewers

@@ -15,6 +15,22 @@ $user_role  = $_SESSION['role'] ?? 'student';
 <!-- Global Screen-Centered Modern Notification & Decision Engine -->
 <script src="<?= $APP_ROOT ?>js/system-notifications.js?v=<?= filemtime(__DIR__ . '/../js/system-notifications.js') ?>"></script>
 
+<?php if (in_array($user_role, ['club_adviser', 'ssc', 'admin', 'super_admin', 'staff'], true)): ?>
+<!-- Clean Institutional PDF Report Exporter (Adviser, SSC, Admin, Super Admin & Staff only) -->
+<script>
+window.BCP_MODULE_PDF_CONFIG = {
+  enabled: true,
+  role: <?= json_encode($user_role) ?>,
+  userName: <?= json_encode(trim(($_SESSION['first_name'] ?? '') . ' ' . ($_SESSION['last_name'] ?? ''))) ?>,
+  appRoot: <?= json_encode($APP_ROOT) ?>
+};
+</script>
+<script src="<?= $APP_ROOT ?>js/jspdf.umd.min.js?v=<?= @filemtime(__DIR__ . '/../js/jspdf.umd.min.js') ?: '20261211' ?>"></script>
+<script src="<?= $APP_ROOT ?>js/jspdf.plugin.autotable.min.js?v=<?= @filemtime(__DIR__ . '/../js/jspdf.plugin.autotable.min.js') ?: '20261211' ?>"></script>
+<script src="<?= $APP_ROOT ?>js/report-pdf-exporter.js?v=<?= @filemtime(__DIR__ . '/../js/report-pdf-exporter.js') ?: '20261211' ?>"></script>
+<script src="<?= $APP_ROOT ?>js/module-pdf-export.js?v=<?= @filemtime(__DIR__ . '/../js/module-pdf-export.js') ?: '20261211' ?>"></script>
+<?php endif; ?>
+
 <!-- Global CSRF Token Meta Tag -->
 <meta name="csrf-token" content="<?= csrf_token() ?>">
 
