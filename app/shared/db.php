@@ -338,8 +338,9 @@ if (!$conn && file_exists($cache_file)) {
     $cached = @json_decode(@file_get_contents($cache_file), true);
     if ($cached && !empty($cached['host'])) {
         $cached_is_local = in_array($cached['host'], ['127.0.0.1', 'localhost'], true);
-        // Avoid probing local cache in cloud containers, and avoid probing cloud cache on local machine
-        $cache_mismatch = ($has_cloud_env && $cached_is_local) || (!$has_cloud_env && !$cached_is_local);
+        // Avoid probing local cache in cloud containers, cloud cache on local machine, or stale cloud host after env rotation
+        $explicit_host_changed = ($has_cloud_env && !empty($host) && !in_array($host, ['127.0.0.1', 'localhost'], true) && $cached['host'] !== $host);
+        $cache_mismatch = ($has_cloud_env && $cached_is_local) || (!$has_cloud_env && !$cached_is_local) || $explicit_host_changed;
         if (!$cache_mismatch) {
             $c = bcp_probe_db_profile($cached, $is_setup_script, 1);
             if ($c) {
@@ -419,7 +420,7 @@ if (!$conn) {
         }
 
         // Also try MYSQL_PUBLIC_URL if internal host is still warming up
-        $pub_url = getenv('MYSQL_PUBLIC_URL');
+        $pub_url = bcp_get_env('MYSQL_PUBLIC_URL');
         if ($pub_url && strpos($pub_url, '://') !== false) {
             $pu = parse_url($pub_url);
             if (!empty($pu['host'])) {
@@ -549,7 +550,7 @@ if ($db_connected && $conn && !$conn->connect_error) {
         $needs_migration = ($current_mig_sig !== $expected_mig_sig);
 
         if (!$needs_migration) {
-            $critical_tables = ['users', 'qr_sessions', 'attendance_scan_attempts', 'volunteer_logs', 'workflow_history'];
+            $critical_tables = ['users', 'system_settings', 'mfa_codes', 'qr_sessions', 'attendance_scan_attempts', 'volunteer_logs', 'workflow_history'];
             foreach ($critical_tables as $ct) {
                 $cChk = @$conn->query("SHOW TABLES LIKE '$ct'");
                 if (!$cChk || $cChk->num_rows === 0) {

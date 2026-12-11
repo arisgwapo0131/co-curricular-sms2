@@ -19,6 +19,18 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-sms_secure_password}
       APP_ENV: production
       APP_DEBUG: "false"
+      MAIL_MAILER: ${MAIL_MAILER:-resend}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-onboarding@resend.dev}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-BCP Co-Curricular Management System}
+      MAIL_HOST: ${MAIL_HOST:-smtp.gmail.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MFA_ENABLED: ${MFA_ENABLED:-1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
     volumes:
       - app_uploads:/var/www/html/app/uploads
     depends_on:

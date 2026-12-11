@@ -14,11 +14,11 @@ AddDefaultCharset UTF-8
 </FilesMatch>
 
 # Allow Normal Access to Application, Assets & Health Check Endpoints
+# (Omit RewriteBase / so rewrites work in both local XAMPP /bcp/ and cloud root /)
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    RewriteBase /
 
-    # Direct Health Check Endpoints for HostForge & Load Balancers
+    # Direct Health Check Endpoints for HostForge, Railway, Render & Load Balancers
     RewriteRule ^(health|healthz|ping)$ healthz.php [L,QSA]
 </IfModule>
 

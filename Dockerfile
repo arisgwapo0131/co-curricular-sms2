@@ -16,6 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zip \
     unzip \
     curl \
+    ca-certificates \
+    && update-ca-certificates \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-configure intl \
     && docker-php-ext-install -j$(nproc) mysqli pdo pdo_mysql gd zip bcmath opcache mbstring exif intl \
@@ -58,7 +60,7 @@ RUN { \
 WORKDIR /var/www/html
 
 # Force cache invalidation so Railway & container platforms build the latest code
-ARG BUILD_VERSION=20261111_0126_live_release
+ARG BUILD_VERSION=20261211_2117_otp_deploy_fix
 ENV BUILD_VERSION=${BUILD_VERSION}
 
 # Copy application files

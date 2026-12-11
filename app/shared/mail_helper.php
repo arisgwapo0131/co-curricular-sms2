@@ -603,16 +603,36 @@ function issue_mfa_code(
 
     // 4. Generate cryptographically secure 6-digit numeric OTP code
     $code = sprintf('%06d', random_int(100000, 999999));
-    $expires_at = date('Y-m-d H:i:s', time() + ($expiry_minutes * 60));
     $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
     $ua = substr($_SERVER['HTTP_USER_AGENT'] ?? 'Unknown Agent', 0, 255);
 
-    // 5. Store in database
-    $ins_stmt = $conn->prepare("INSERT INTO mfa_codes (user_id, email, code, purpose, expires_at, is_used, attempts, max_attempts, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, 0, 0, 5, ?, ?)");
+    // 5. Store in database using MySQL NOW() + INTERVAL so PHP/MySQL timezone skew never expires codes early
+    $ins_sql = "INSERT INTO mfa_codes (user_id, email, code, purpose, expires_at, is_used, attempts, max_attempts, ip_address, user_agent) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 0, 0, 5, ?, ?)";
+    $ins_stmt = $conn->prepare($ins_sql);
     if (!$ins_stmt) {
-        return ['success' => false, 'message' => 'Database error preparing MFA verification record: ' . $conn->error];
+        // Self-heal mfa_codes table if missing on a fresh cloud deployment
+        @$conn->query("CREATE TABLE IF NOT EXISTS `mfa_codes` (
+            `id` INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            `user_id` INT UNSIGNED NOT NULL,
+            `email` VARCHAR(191) NOT NULL,
+            `code` VARCHAR(10) NOT NULL,
+            `purpose` VARCHAR(50) NOT NULL DEFAULT 'login',
+            `expires_at` DATETIME NOT NULL,
+            `is_used` TINYINT(1) NOT NULL DEFAULT 0,
+            `attempts` INT NOT NULL DEFAULT 0,
+            `max_attempts` INT NOT NULL DEFAULT 5,
+            `ip_address` VARCHAR(45) NULL,
+            `user_agent` VARCHAR(255) NULL,
+            `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY `idx_mfa_user_purpose` (`user_id`, `purpose`),
+            KEY `idx_mfa_code` (`code`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        $ins_stmt = $conn->prepare($ins_sql);
+        if (!$ins_stmt) {
+            return ['success' => false, 'message' => 'Database error preparing MFA verification record: ' . $conn->error];
+        }
     }
-    $ins_stmt->bind_param('issssss', $user_id, $clean_email, $code, $purpose, $expires_at, $ip, $ua);
+    $ins_stmt->bind_param('isssiss', $user_id, $clean_email, $code, $purpose, $expiry_minutes, $ip, $ua);
     $ins_stmt->execute();
     $code_id = $conn->insert_id;
     $ins_stmt->close();
@@ -731,16 +751,19 @@ function dispatch_mfa_email(
         $conn
     );
 
-    // Audit Log
+    // Audit Log (accurately record success vs failure with transport details)
     require_once __DIR__ . '/notification_actions.php';
+    $deliveryOk = !empty($mailRes['success']);
     log_audit(
         $conn,
         0,
-        'AUTH_MFA_CODE_SENT',
+        $deliveryOk ? 'AUTH_MFA_CODE_SENT' : 'AUTH_MFA_SEND_FAILED',
         'mfa_codes',
         $code_id,
-        "Dispatched 6-digit MFA verification code to {$target_email} via " . ($mailRes['method'] ?? 'mail'),
-        'info',
+        $deliveryOk
+            ? "Dispatched 6-digit MFA verification code to {$target_email} via " . ($mailRes['method'] ?? 'mail')
+            : "Failed to dispatch 6-digit MFA verification code to {$target_email}: " . ($mailRes['message'] ?? 'Unknown error'),
+        $deliveryOk ? 'info' : 'warning',
         $user_name
     );
 
@@ -801,7 +824,7 @@ function verify_mfa_code(
     }
 
     $stmt = $conn->prepare("
-        SELECT id, code, expires_at, attempts, max_attempts, is_used
+        SELECT id, code, expires_at, (expires_at < NOW()) AS is_expired, attempts, max_attempts, is_used
         FROM mfa_codes
         WHERE user_id = ? AND purpose = ? AND is_used = 0
         ORDER BY id DESC
@@ -824,8 +847,8 @@ function verify_mfa_code(
         ];
     }
 
-    // Check expiration
-    if (strtotime($row['expires_at']) < time()) {
+    // Check expiration using MySQL NOW() to avoid PHP/DB timezone skew
+    if (!empty($row['is_expired'])) {
         $conn->query("UPDATE mfa_codes SET is_used = 1 WHERE id = " . (int)$row['id']);
         return [
             'success' => false,

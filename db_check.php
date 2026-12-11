@@ -31,6 +31,7 @@ $status = [
     'key_tables'    => [
         'users'             => false,
         'system_settings'   => false,
+        'mfa_codes'         => false,
         'clubs'             => false,
         'events'            => false,
         'budget_requests'   => false,

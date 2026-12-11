@@ -498,6 +498,8 @@ switch ($action) {
             'mfa_expiry_minutes',
             'mfa_resend_cooldown',
             'mfa_allow_dev_preview',
+            'mail_mailer',
+            'resend_api_key',
             'smtp_host',
             'smtp_port',
             'smtp_user',
@@ -515,7 +517,7 @@ switch ($action) {
                 $val = trim($_POST[$key]);
 
                 // Secret protection: If API key or SMTP password is empty or masked placeholders, do NOT overwrite existing
-                if ($key === 'gemini_api_key' || $key === 'smtp_pass') {
+                if ($key === 'gemini_api_key' || $key === 'smtp_pass' || $key === 'resend_api_key') {
                     if (empty($val) || preg_match('/^[•\*]+$/u', $val) || str_contains($val, '••••')) {
                         continue; // Keep existing stored value
                     }

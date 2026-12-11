@@ -12,8 +12,17 @@ $configFile = __DIR__ . '/db.php';
 require_once $configFile;
 require_once __DIR__ . '/org_db_manager.php';
 
-// Block web execution when deployed in production or cloud container environments
-$is_production = (!empty($is_railway) || getenv('APP_ENV') === 'production' || (defined('APP_ENV') && APP_ENV === 'production'));
+// Block web execution when deployed in cloud/production environments (always allow localhost/127.0.0.1 for local XAMPP setup)
+$remote_addr = $_SERVER['REMOTE_ADDR'] ?? '';
+$http_host = strtolower(explode(':', $_SERVER['HTTP_HOST'] ?? '')[0]);
+$is_localhost = (
+    empty($is_cloud_platform) &&
+    empty($is_railway) &&
+    in_array($remote_addr, ['127.0.0.1', '::1'], true) &&
+    in_array($http_host, ['localhost', '127.0.0.1', '::1', ''], true)
+);
+$app_env = function_exists('bcp_get_env') ? strtolower((string)(bcp_get_env('APP_ENV', '') ?? '')) : strtolower((string)(getenv('APP_ENV') ?: ''));
+$is_production = (!$is_localhost) && (!empty($is_cloud_platform) || !empty($is_railway) || $app_env === 'production' || (defined('APP_ENV') && APP_ENV === 'production'));
 if (php_sapi_name() !== 'cli' && $is_production && empty($_SESSION['user_id'])) {
     http_response_code(403);
     die("Access denied. The database installer is disabled in production deployment. Database initialization is automated via CLI.");
@@ -39,7 +48,7 @@ if (!empty($db_connected) && !empty($conn)) {
 }
 // Only lock if lockfile exists AND an admin user exists in database
 $is_locked = file_exists($lockFile) && $has_installed_admin;
-$is_admin = !empty($_SESSION['user_id']) && (($_SESSION['role'] ?? '') === 'admin' || ($_SESSION['real_role'] ?? '') === 'admin');
+$is_admin = !empty($_SESSION['user_id']) && (in_array($_SESSION['role'] ?? '', ['admin', 'super_admin'], true) || in_array($_SESSION['real_role'] ?? '', ['admin', 'super_admin'], true));
 
 // Helper to run raw SQL safely
 function executeSQLScript(mysqli $conn, string $sqlFilePath, array &$errors): bool {
